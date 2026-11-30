@@ -100,7 +100,7 @@ const ventasController = {
   anularVenta: async (req, res) => {
     try {
       const { id } = req.params;
-      const usuarioId = req.user?.idusuario || 1;
+      const usuarioId = req.user.idusuario;
       const username = req.user?.usuario || "Sistema";
 
       if (!id || isNaN(Number(id))) {

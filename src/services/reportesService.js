@@ -6,14 +6,18 @@ const obtenerProductosMasVendidos = async (mes, año) => {
       SELECT 
         p.idproducto,
         p.nombre as nombre_producto,
-        c.nombre as categoria,
+        COALESCE(c.nombre, 'Sin categoría') as categoria,
         SUM(dv.cantidad) as cantidad_vendida,
         SUM(dv.subtotal_linea) as ingresos
       FROM detalle_ventas dv
       INNER JOIN ventas ve ON dv.idventa = ve.idventa
       INNER JOIN productos p ON dv.idproducto = p.idproducto
-      INNER JOIN producto_categorias pc ON p.idproducto = pc.idproducto
-      INNER JOIN categorias c ON pc.idcategoria = c.idcategoria
+      LEFT JOIN LATERAL (
+        SELECT STRING_AGG(cat.nombre, ', ' ORDER BY cat.nombre) AS nombre
+        FROM producto_categorias pc
+        INNER JOIN categorias cat ON pc.idcategoria = cat.idcategoria AND cat.estado = 0
+        WHERE pc.idproducto = p.idproducto
+      ) c ON true
       WHERE EXTRACT(MONTH FROM ve.fecha_hora) = $1 
         AND EXTRACT(YEAR FROM ve.fecha_hora) = $2
         AND p.estado = 0
@@ -42,29 +46,34 @@ const obtenerProductosSinVender = async () => {
         GROUP BY dv.idproducto
       ),
       productos_agregados AS (
-        SELECT 
-          p.idproducto,
-          MIN(ve.fecha_hora) as fecha_agregado
-        FROM producto p
-        LEFT JOIN detalle_ventas dv ON p.idproducto = dv.idproducto
-        LEFT JOIN ventas ve ON dv.idventa = ve.idventa
-        GROUP BY p.idproducto
+        SELECT idproducto, MIN(fecha) AS fecha_agregado
+        FROM (
+          SELECT idproducto, fecha_compra::timestamp AS fecha FROM lotes
+          UNION ALL
+          SELECT dv.idproducto, ve.fecha_hora
+          FROM detalle_ventas dv INNER JOIN ventas ve ON dv.idventa = ve.idventa
+        ) f
+        GROUP BY idproducto
       )
       SELECT 
         p.idproducto,
         p.nombre as nombre_producto,
-        c.nombre as categoria,
+        COALESCE(c.nombre, 'Sin categoría') as categoria,
         pa.fecha_agregado,
         uv.ultima_fecha_venta,
         CASE 
           WHEN uv.ultima_fecha_venta IS NOT NULL THEN 
-            EXTRACT(DAY FROM (CURRENT_DATE - uv.ultima_fecha_venta))
+            CURRENT_DATE - uv.ultima_fecha_venta::date
           ELSE 
-            EXTRACT(DAY FROM (CURRENT_DATE - pa.fecha_agregado))
+            CURRENT_DATE - pa.fecha_agregado::date
         END as dias_sin_vender
       FROM productos p
-      INNER JOIN producto_categorias pc ON p.idproducto = pc.idproducto
-      INNER JOIN categorias c ON pc.idcategoria = c.idcategoria
+      LEFT JOIN LATERAL (
+        SELECT STRING_AGG(cat.nombre, ', ' ORDER BY cat.nombre) AS nombre
+        FROM producto_categorias pc
+        INNER JOIN categorias cat ON pc.idcategoria = cat.idcategoria AND cat.estado = 0
+        WHERE pc.idproducto = p.idproducto
+      ) c ON true
       INNER JOIN productos_agregados pa ON p.idproducto = pa.idproducto
       LEFT JOIN ultimas_ventas uv ON p.idproducto = uv.idproducto
       WHERE p.estado = 0
@@ -90,7 +99,7 @@ const obtenerAnalisisProductos = async (mes, año) => {
       SELECT 
         p.idproducto,
         p.nombre as nombre_producto,
-        c.nombre as categoria,
+        COALESCE(c.nombre, 'Sin categoría') as categoria,
         p.precio_venta,
         p.precio_compra,
         SUM(dv.cantidad) as cantidad_vendida,
@@ -99,8 +108,12 @@ const obtenerAnalisisProductos = async (mes, año) => {
       FROM detalle_ventas dv
       INNER JOIN ventas ve ON dv.idventa = ve.idventa
       INNER JOIN productos p ON dv.idproducto = p.idproducto
-      INNER JOIN producto_categorias pc ON p.idproducto = pc.idproducto
-      INNER JOIN categorias c ON pc.idcategoria = c.idcategoria
+      LEFT JOIN LATERAL (
+        SELECT STRING_AGG(cat.nombre, ', ' ORDER BY cat.nombre) AS nombre
+        FROM producto_categorias pc
+        INNER JOIN categorias cat ON pc.idcategoria = cat.idcategoria AND cat.estado = 0
+        WHERE pc.idproducto = p.idproducto
+      ) c ON true
       WHERE EXTRACT(MONTH FROM ve.fecha_hora) = $1 
         AND EXTRACT(YEAR FROM ve.fecha_hora) = $2
         AND p.estado = 0

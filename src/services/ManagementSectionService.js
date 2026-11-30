@@ -10,9 +10,10 @@ class ManagementSectionService {
 
   static async createCategoria(nombre) {
     const result = await query(
-      "INSERT INTO categorias (nombre) VALUES ($1) RETURNING idcategoria as id, nombre, estado",
+      "INSERT INTO categorias (nombre) VALUES ($1) ON CONFLICT (nombre) DO UPDATE SET estado = 0 WHERE categorias.estado <> 0 RETURNING idcategoria as id, nombre, estado",
       [nombre]
     );
+    if (result.rows.length === 0) throw new Error("Ya existe un registro con ese nombre");
     return result.rows[0];
   }
 
@@ -45,9 +46,10 @@ class ManagementSectionService {
 
   static async createUbicacion(nombre) {
     const result = await query(
-      "INSERT INTO ubicaciones (nombre) VALUES ($1) RETURNING idubicacion as id, nombre, estado",
+      "INSERT INTO ubicaciones (nombre) VALUES ($1) ON CONFLICT (nombre) DO UPDATE SET estado = 0 WHERE ubicaciones.estado <> 0 RETURNING idubicacion as id, nombre, estado",
       [nombre]
     );
+    if (result.rows.length === 0) throw new Error("Ya existe un registro con ese nombre");
     return result.rows[0];
   }
 

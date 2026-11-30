@@ -1,4 +1,5 @@
 const { query, pool } = require("../../db");
+const { unaSolaVez, hoyBolivia, exigirEnteroPositivo, registrarEnCaja } = require("../utils/operaciones");
 
 const getCurrentCashStatus = async () => {
   const sql = `
@@ -49,7 +50,29 @@ const getCurrentCashStatus = async () => {
   return result.rows[0];
 };
 
-const processSale = async (saleData, userId) => {
+const processSale = (saleData, userId) =>
+  unaSolaVez(saleData.clave && `venta:${userId}:${saleData.clave}`, () =>
+    registrarVenta(saleData, userId),
+  );
+
+const validarVenta = (saleData) => {
+  if (!Array.isArray(saleData.items) || saleData.items.length === 0) {
+    throw new Error("La venta debe tener al menos un producto");
+  }
+  if (!["Efectivo", "QR"].includes(saleData.metodo_pago)) {
+    throw new Error("Método de pago no válido");
+  }
+  for (const item of saleData.items) {
+    exigirEnteroPositivo(item.cantidad);
+    if (!Array.isArray(item.lotes) || item.lotes.length === 0) {
+      throw new Error("Cada producto de la venta debe tener un lote asignado");
+    }
+    item.lotes.forEach((lote) => exigirEnteroPositivo(lote.cantidad));
+  }
+};
+
+const registrarVenta = async (saleData, userId) => {
+  validarVenta(saleData);
   const client = await pool.connect();
 
   try {
@@ -116,10 +139,13 @@ const processSale = async (saleData, userId) => {
     // Verificar lotes
     const lotesResult = await client.query(
       `
-        SELECT idlote, idproducto, stock
+        SELECT idlote, idproducto, stock,
+               TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') AS vencimiento
         FROM lotes
         WHERE idlote = ANY($1::int[])
           AND estado = 0
+        ORDER BY idlote
+        FOR UPDATE
       `,
       [loteIds]
     );
@@ -172,6 +198,12 @@ const processSale = async (saleData, userId) => {
         if (lote.idproducto !== item.idproducto) {
           throw new Error(
             `El lote ${lote.idlote} no pertenece al producto ${product.nombre}`
+          );
+        }
+
+        if (lote.vencimiento && lote.vencimiento < hoyBolivia()) {
+          throw new Error(
+            `El lote ${lote.idlote} de ${product.nombre} está vencido (${lote.vencimiento}) y no se puede vender`
           );
         }
 
@@ -271,64 +303,14 @@ const processSale = async (saleData, userId) => {
       }
     }
 
-    // Registrar transacción de caja para pagos en efectivo
     if (saleData.metodo_pago === "Efectivo") {
-      const cajaResult = await client.query(
-        `SELECT idcaja, total 
-         FROM caja 
-         WHERE estado = 'abierta'
-         ORDER BY idcaja DESC 
-         LIMIT 1`
-      );
-
-      if (cajaResult.rows.length === 0) {
-        throw new Error("No hay una caja abierta para registrar el ingreso");
-      }
-
-      const idcaja = cajaResult.rows[0].idcaja;
-      const montoAnterior = parseFloat(cajaResult.rows[0].total);
-      const montoNuevo = montoAnterior + parseFloat(saleData.total);
-
-      await client.query(
-        `UPDATE caja 
-         SET total = $1 
-         WHERE idcaja = $2`,
-        [montoNuevo, idcaja]
-      );
-
-      await client.query(
-        `INSERT INTO transaccion_caja (
-          idcaja, 
-          tipo_movimiento, 
-          descripcion, 
-          monto, 
-          fecha, 
-          idusuario, 
-          monto_anterior, 
-          monto_nuevo,
-          idventa
-        ) 
-        VALUES (
-          $1, 
-          'ingreso', 
-          $2, 
-          $3, 
-          TIMEZONE('America/La_Paz', NOW()), 
-          $4, 
-          $5, 
-          $6,
-          $7
-        )`,
-        [
-          idcaja,
-          `Venta N° ${saleId}: ${saleData.descripcion || 'Venta en efectivo'}`,
-          saleData.total,
-          userId,
-          montoAnterior,
-          montoNuevo,
-          saleId,
-        ]
-      );
+      await registrarEnCaja(client, {
+        tipo: "ingreso",
+        descripcion: `Venta N° ${saleId}: ${saleData.descripcion || "Venta en efectivo"}`,
+        monto: saleData.total,
+        idusuario: userId,
+        idventa: saleId,
+      });
     }
 
     await client.query("COMMIT");

@@ -16,13 +16,13 @@ exports.getPagosPendientes = async (req, res) => {
 exports.procesarPago = async (req, res) => {
   try {
     const { id } = req.params;
-    const { monto, metodoPago, idUsuario } = req.body;
+    const { monto, metodoPago } = req.body;
     
     await pagosService.procesarPagoCotizacion({
       idcotizacion: parseInt(id),
       monto,
       metodoPago,
-      idusuario: idUsuario
+      idusuario: req.user.idusuario
     });
     
     res.json({ 
@@ -32,7 +32,7 @@ exports.procesarPago = async (req, res) => {
   } catch (error) {
     console.error("Error en procesarPago:", error);
     res.status(500).json({ 
-      error: "Error al procesar el pago",
+      error: error.message || "Error al procesar el pago",
       detalles: error.message 
     });
   }
@@ -41,14 +41,14 @@ exports.procesarPago = async (req, res) => {
 exports.actualizarEntregas = async (req, res) => {
   try {
     const { id } = req.params;
-    const { productos, montoPago, metodoPago, idUsuario } = req.body;
+    const { productos, montoPago, metodoPago } = req.body;
     
     await pagosService.actualizarEntregasProductos({
       idcotizacion: parseInt(id),
       productos,
       montoPago: montoPago || 0,
       metodoPago,
-      idusuario: idUsuario
+      idusuario: req.user.idusuario
     });
     
     res.json({ 
@@ -58,7 +58,7 @@ exports.actualizarEntregas = async (req, res) => {
   } catch (error) {
     console.error("Error en actualizarEntregas:", error);
     res.status(500).json({ 
-      error: "Error al actualizar las entregas",
+      error: error.message || "Error al actualizar las entregas",
       detalles: error.message 
     });
   }

@@ -30,7 +30,4 @@ router.get("/caja/saldo-actual", cajaController.getSaldoActual);
 // Ruta para obtener usuarios únicos
 router.get("/caja/usuarios", cajaController.getUsuariosCaja);
 
-// Ruta para crear transacción de caja
-router.post("/caja/transacciones", cajaController.createTransaccionCaja);
-
 module.exports = router;

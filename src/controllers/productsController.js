@@ -103,13 +103,7 @@ const productsController = {
       res.json(productos);
     } catch (error) {
       console.error("Error en getTodosProductos:", error);
-      res.json({
-        productos: [],
-        total: 0,
-        page: 1,
-        limit: 15,
-        totalPages: 0
-      });
+      res.status(500).json({ error: "No se pudieron cargar los productos" });
     }
   },
 
@@ -128,13 +122,7 @@ const productsController = {
       res.json(productos);
     } catch (error) {
       console.error("Error en buscarProductos:", error);
-      res.json({
-        productos: [],
-        total: 0,
-        page: 1,
-        limit: 20,
-        totalPages: 0
-      });
+      res.status(500).json({ error: "No se pudieron cargar los productos" });
     }
   },
 
@@ -165,6 +153,7 @@ const productsController = {
         codigo_barras: req.body.codigo_barras || null,
         productos_similares: JSON.parse(req.body.productos_similares || "[]"),
         lotes: JSON.parse(req.body.lotes || "[]"),
+        lotes_eliminados: JSON.parse(req.body.lotes_eliminados || "[]"),
       };
 
       let imagenFile = null;
@@ -242,6 +231,7 @@ const productsController = {
         codigo_barras: req.body.codigo_barras || null,
         productos_similares: JSON.parse(req.body.productos_similares || "[]"),
         lotes: JSON.parse(req.body.lotes || "[]"),
+        lotes_eliminados: JSON.parse(req.body.lotes_eliminados || "[]"),
       };
 
       let imagenFile = null;
@@ -259,6 +249,10 @@ const productsController = {
       res.json(producto);
     } catch (error) {
       console.error("Error updating producto:", error);
+
+      if (error.message.includes("cambió mientras editabas") || error.message.includes("Actualiza la página")) {
+        return res.status(409).json({ error: error.message, code: "STOCK_CHANGED" });
+      }
       
       if (error.message.includes("Ya existe otro producto con el código")) {
         return res.status(409).json({
@@ -315,13 +309,14 @@ const productsController = {
   updateStockProducto: async (req, res) => {
     try {
       const { id } = req.params;
-      const { cantidad, idlote } = req.body;
+      const { cantidad, idlote, clave } = req.body;
       if (cantidad <= 0)
         return res.status(400).json({ error: "el stock no puede ser 0 o menor" });
       const producto = await productsService.updateStockProducto(
         parseInt(id),
         cantidad,
         idlote,
+        clave,
       );
       return res.json(producto);
     } catch (error) {
@@ -332,21 +327,12 @@ const productsController = {
   addStockProducto: async (req, res) => {
     try {
       const { id } = req.params;
-      const { cantidad, fecha_vencimiento, fecha_compra } = req.body;
+      const { cantidad, fecha_vencimiento, fecha_compra, clave } = req.body;
       if (cantidad <= 0)
-        res.status(400).json({ error: "El stock no puede ser 0 o menor" });
+        return res.status(400).json({ error: "El stock no puede ser 0 o menor" });
 
       if (!fecha_compra) {
         return res.status(400).json({ error: "La fecha de compra es obligatoria" });
-      }
-
-      const fechaVencimientoDate = new Date(fecha_vencimiento);
-      const fechaActual = new Date();
-      fechaActual.setHours(0, 0, 0, 0);
-      fechaVencimientoDate.setHours(0, 0, 0, 0);
-
-      if (fechaVencimientoDate < fechaActual) {
-        return res.status(400).json({ error: "La fecha de vencimiento no puede ser anterior a la fecha actual" })
       }
 
       const producto = await productsService.addStockProducto(
@@ -354,6 +340,7 @@ const productsController = {
         cantidad,
         fecha_vencimiento,
         fecha_compra,
+        clave,
       );
       return res.json(producto);
     } catch (error) {

@@ -21,6 +21,12 @@ const createUsuario = async (usuarioData) => {
     throw new Error("El nombre de usuario ya existe");
   }
 
+  // El nombre es único incluso entre eliminados: se libera sin perder su historial
+  await query(
+    "UPDATE usuarios SET usuario = LEFT(usuario, 30) || '_eliminado_' || idusuario WHERE usuario = $1 AND estado = 2",
+    [usuario]
+  );
+
   // Hash de la contraseña
   const hashedPassword = await bcrypt.hash(contraseña, 10);
 

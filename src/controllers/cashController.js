@@ -32,17 +32,13 @@ exports.getUserTransactions = async (req, res) => {
 
 exports.createTransaction = async (req, res) => {
   try {
-    const { tipo_movimiento, descripcion, monto, idusuario } = req.body;
-    
-    if (!idusuario) {
-      return res.status(400).json({ error: "ID de usuario requerido" });
-    }
+    const { tipo_movimiento, descripcion, monto } = req.body;
     
     const transaction = await cashService.createTransaction({
       tipoMovimiento: tipo_movimiento,
       descripcion,
       monto: parseFloat(monto),
-      userId: parseInt(idusuario)
+      userId: req.user.idusuario
     });
     
     res.status(201).json(transaction);
@@ -56,15 +52,11 @@ exports.createTransaction = async (req, res) => {
 
 exports.openCash = async (req, res) => {
   try {
-    const { monto_inicial, idusuario } = req.body;
-    
-    if (!idusuario) {
-      return res.status(400).json({ error: "ID de usuario requerido" });
-    }
+    const { monto_inicial } = req.body;
     
     await cashService.openCash({
       montoInicial: parseFloat(monto_inicial),
-      userId: parseInt(idusuario)
+      userId: req.user.idusuario
     });
     
     res.json({ success: true, message: "Caja abierta correctamente" });
@@ -78,14 +70,9 @@ exports.openCash = async (req, res) => {
 
 exports.closeCash = async (req, res) => {
   try {
-    const { idusuario } = req.body;
-    
-    if (!idusuario) {
-      return res.status(400).json({ error: "ID de usuario requerido" });
-    }
     
     await cashService.closeCash({
-      userId: parseInt(idusuario)
+      userId: req.user.idusuario
     });
     
     res.json({ success: true, message: "Caja cerrada correctamente" });

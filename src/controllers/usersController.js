@@ -151,7 +151,7 @@ const changePassword = async (req, res) => {
     }
 
     if (error.message === "Contraseña actual incorrecta") {
-      return res.status(401).json({
+      return res.status(400).json({
         success: false,
         error: error.message
       });

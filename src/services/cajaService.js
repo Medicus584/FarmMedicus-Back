@@ -210,37 +210,3 @@ exports.getUsuariosCaja = async () => {
   );
   return result.rows.map(row => row.empleado_nombre);
 };
-
-exports.createTransaccionCaja = async (transaccionData) => {
-  const { idcaja, tipo_movimiento, descripcion, monto, idusuario, idventa, monto_anterior, monto_nuevo } = transaccionData;
-  
-  const result = await query(
-    `INSERT INTO transaccion_caja 
-     (idcaja, tipo_movimiento, descripcion, monto, idusuario, idventa, monto_anterior, monto_nuevo, fecha)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)
-     RETURNING *`,
-    [idcaja, tipo_movimiento, descripcion, monto, idusuario, idventa, monto_anterior, monto_nuevo]
-  );
-  
-  const transaccionCompleta = await query(
-    `SELECT 
-      tc.idtransaccion_caja as idtransaccion,
-      tc.idcaja,
-      tc.tipo_movimiento,
-      tc.descripcion,
-      tc.monto,
-      tc.fecha,
-      tc.idusuario,
-      tc.idventa,
-      u.nombres,
-      u.apellidos,
-      tc.monto_anterior,
-      tc.monto_nuevo
-     FROM transaccion_caja tc
-     JOIN usuarios u ON tc.idusuario = u.idusuario
-     WHERE tc.idtransaccion_caja = $1`,
-    [result.rows[0].idtransaccion_caja]
-  );
-  
-  return transaccionCompleta.rows[0];
-};

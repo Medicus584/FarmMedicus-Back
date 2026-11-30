@@ -1,5 +1,94 @@
 // src/services/productsService.js
 const { query, pool } = require("../../db");
+const { unaSolaVez, hoyBolivia, exigirEnteroPositivo } = require("../utils/operaciones");
+
+// Los nombres y códigos son únicos en la base incluso entre registros eliminados.
+// Al reutilizar el código de un producto eliminado, se libera.
+const liberarCodigosDeEliminados = async (client, { codigoP, codigo_barras }) => {
+  for (const [columna, valor] of [["codigop", codigoP], ["codigo_barras", codigo_barras]]) {
+    if (valor && valor.trim()) {
+      await client.query(
+        `UPDATE productos SET ${columna} = NULL WHERE ${columna} = $1 AND estado <> 0`,
+        [valor.trim()],
+      );
+    }
+  }
+};
+
+const exigirFechaVigente = (lotes) => {
+  const hoy = hoyBolivia();
+  if (lotes.some((l) => l.fecha_vencimiento && String(l.fecha_vencimiento).slice(0, 10) < hoy)) {
+    throw new Error(
+      "Uno o más lotes tienen una fecha de vencimiento anterior a la fecha actual",
+    );
+  }
+};
+
+const exigirStockValido = (valor) => {
+  if (!Number.isInteger(valor) || valor < 0) {
+    throw new Error("El stock de cada lote debe ser un número entero de 0 o más");
+  }
+};
+
+// Aplica los cambios de lotes sin pisar ventas o ingresos hechos mientras el
+// formulario estaba abierto. El stock solo cambia si el usuario lo modificó, y
+// solo si en la base sigue siendo el valor que el usuario estaba viendo.
+const actualizarLotes = async (client, idproducto, lotes, eliminados) => {
+  const { rows } = await client.query(
+    `SELECT idlote, stock, TO_CHAR(fecha_vencimiento, 'YYYY-MM-DD') AS vencimiento
+     FROM lotes WHERE idproducto = $1 AND estado = 0 ORDER BY idlote FOR UPDATE`,
+    [idproducto],
+  );
+  const actuales = new Map(rows.map((l) => [l.idlote, l]));
+
+  const exigirVigente = (idlote, original) => {
+    if (!Number.isInteger(original)) {
+      throw new Error("Actualiza la página (Ctrl+F5) para editar el stock con la nueva versión");
+    }
+    const actual = actuales.get(idlote);
+    if (!actual || actual.stock !== original) {
+      throw new Error(
+        `El stock del lote ${idlote} cambió mientras editabas ` +
+          `(ahora tiene ${actual ? actual.stock : 0}). Vuelve a abrir el producto.`,
+      );
+    }
+  };
+
+  for (const lote of lotes.filter((l) => l.idlote != null)) {
+    exigirStockValido(lote.stock);
+    if (!Number.isInteger(lote.stock_original)) exigirVigente(lote.idlote, lote.stock_original);
+
+    const actual = actuales.get(lote.idlote);
+    const cambiaStock = lote.stock !== lote.stock_original;
+    if (cambiaStock || !actual) exigirVigente(lote.idlote, lote.stock_original);
+
+    const vencimiento = lote.fecha_vencimiento
+      ? String(lote.fecha_vencimiento).slice(0, 10)
+      : null;
+    if (vencimiento !== actual.vencimiento) exigirFechaVigente([lote]);
+
+    await client.query(
+      "UPDATE lotes SET stock = $1, fecha_vencimiento = $2 WHERE idlote = $3",
+      [cambiaStock ? lote.stock : actual.stock, vencimiento, lote.idlote],
+    );
+  }
+
+  for (const { idlote, stock_original } of eliminados) {
+    exigirVigente(idlote, stock_original);
+    await client.query("UPDATE lotes SET estado = 1 WHERE idlote = $1", [idlote]);
+  }
+};
+
+const insertarLotes = async (client, idproducto, lotes) => {
+  exigirFechaVigente(lotes);
+  for (const lote of lotes) {
+    exigirStockValido(lote.stock);
+    await client.query(
+      "INSERT INTO lotes (idproducto, stock, fecha_vencimiento, fecha_compra) VALUES ($1, $2, $3, $4)",
+      [idproducto, lote.stock, lote.fecha_vencimiento || null, lote.fecha_compra || null],
+    );
+  }
+};
 
 const resolverCategorias = async (client, categorias) => {
   const recibidos = (categorias || []).map((c) => parseInt(c, 10));
@@ -266,7 +355,7 @@ const productsService = {
       ) lt ON true
       WHERE p.estado = 0 
       GROUP BY p.idproducto, u.nombre, u.idubicacion, l.nombre_laboratorio, ff.nombre_forma, lt.stock_total, lt.lotes
-      ORDER BY p.nombre
+      ORDER BY p.nombre, p.idproducto
       LIMIT $1 OFFSET $2
     `,
       [limit, offset],
@@ -417,6 +506,7 @@ const productsService = {
 
     params.push(parseInt(limit));
     params.push(parseInt(offset));
+    params.push((termino || "").trim());
 
     const querySQL = `
       SELECT 
@@ -455,7 +545,7 @@ const productsService = {
       ) lt ON true
       WHERE ${whereClause}
       GROUP BY p.idproducto, u.nombre, u.idubicacion, l.nombre_laboratorio, ff.nombre_forma, lt.stock_total, lt.lotes
-      ORDER BY p.nombre
+      ORDER BY (COALESCE(p.codigo_barras = $${paramIndex + 2}, false) OR COALESCE(p.codigop = $${paramIndex + 2}, false)) DESC, p.nombre, p.idproducto
       LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
     `;
 
@@ -787,6 +877,8 @@ const productsService = {
         }
       }
 
+      await liberarCodigosDeEliminados(client, productoData);
+
       let imagenBuffer = null;
       if (imagenFile) {
         if (imagenFile.buffer) {
@@ -832,48 +924,7 @@ const productsService = {
         );
       }
 
-      if (productoData.lotes && productoData.lotes.length > 0) {
-        const lotesInvalidos = productoData.lotes.some(
-          (lote) =>
-            lote.fecha_vencimiento &&
-            new Date(lote.fecha_vencimiento).toISOString().split("T")[0] < new Date().toISOString().split("T")[0]
-        );
-
-        if (lotesInvalidos) {
-          throw new Error(
-            "Uno o más lotes tienen una fecha de vencimiento anterior a la fecha actual"
-          );
-        }
-
-        const valores = productoData.lotes
-          .map(
-            (_, index) =>
-              `($1, $${index * 3 + 2}, $${index * 3 + 3}, $${index * 3 + 4})`
-          )
-          .join(", ");
-
-        const params = [
-          producto.idproducto,
-          ...productoData.lotes.flatMap((lote) => [
-            lote.stock,
-            lote.fecha_vencimiento || null,
-            lote.fecha_compra || null,
-          ]),
-        ];
-
-        await client.query(
-          `
-            INSERT INTO lotes (
-              idproducto,
-              stock,
-              fecha_vencimiento,
-              fecha_compra
-            )
-            VALUES ${valores}
-          `,
-          params
-        );
-      }
+      await insertarLotes(client, producto.idproducto, productoData.lotes || []);
 
       if (
         productoData.productos_similares &&
@@ -902,6 +953,10 @@ const productsService = {
 
     try {
       await client.query("BEGIN");
+
+      const lotes = productoData.lotes || [];
+      await actualizarLotes(client, id, lotes, productoData.lotes_eliminados || []);
+      await insertarLotes(client, id, lotes.filter((l) => l.idlote == null));
 
       const productoExistente = await client.query(
         "SELECT * FROM productos WHERE idproducto = $1 AND estado = 0",
@@ -935,6 +990,8 @@ const productsService = {
           throw new Error(`Ya existe otro producto con el código de barras "${productoData.codigo_barras}"`);
         }
       }
+
+      await liberarCodigosDeEliminados(client, productoData);
 
       let imagenBuffer = null;
       if (imagenFile) {
@@ -999,84 +1056,6 @@ const productsService = {
         );
       }
 
-      await client.query(
-        "UPDATE lotes set estado = 1 WHERE idproducto = $1",
-        [id],
-      );
-
-      if (productoData.lotes && productoData.lotes.length > 0) {
-        const lotesInvalidos = productoData.lotes.some(
-          (lote) =>
-            lote.fecha_vencimiento &&
-            new Date(lote.fecha_vencimiento).toISOString().split("T")[0] < new Date().toISOString().split("T")[0]
-        );
-
-        if (lotesInvalidos) {
-          throw new Error(
-            "Uno o más lotes tienen una fecha de vencimiento anterior a la fecha actual"
-          );
-        }
-
-        const lotesExistentes = productoData.lotes.filter(
-          (lote) => lote.idlote != null
-        );
-
-        for (const lote of lotesExistentes) {
-          await client.query(
-            `
-              UPDATE lotes
-              SET
-                stock = $1,
-                fecha_vencimiento = $2,
-                estado = 0
-              WHERE idlote = $3
-                AND idproducto = $4
-            `,
-            [
-              lote.stock,
-              lote.fecha_vencimiento || null,
-              lote.idlote,
-              id,
-            ]
-          ); 
-        }
-
-        const lotesNuevos = productoData.lotes.filter(
-          (lote) => lote.idlote == null
-        );
-
-        if (lotesNuevos.length > 0) {
-          const valores = lotesNuevos
-            .map(
-              (_, index) =>
-                `($1, $${index * 3 + 2}, $${index * 3 + 3}, $${index * 3 + 4})`
-            )
-            .join(", ");
-
-          const params = [
-            id,
-            ...lotesNuevos.flatMap((lote) => [
-              lote.stock,
-              lote.fecha_vencimiento || null,
-              lote.fecha_compra || null,
-            ]),
-          ];
-
-          await client.query(
-            `
-              INSERT INTO lotes (
-                idproducto,
-                stock,
-                fecha_vencimiento,
-                fecha_compra
-              )
-              VALUES ${valores}
-            `,
-            params
-          );
-        }
-      }
-
       const grupoActual = await productsService.obtenerGrupoCompleto(
         client,
         id,
@@ -1120,20 +1099,33 @@ const productsService = {
     }
   },
 
-  updateStockProducto: async (idproducto, cantidad, idlote) => {
+  updateStockProducto: (idproducto, cantidad, idlote, clave) =>
+    unaSolaVez(clave && `stock:${idproducto}:${clave}`, () =>
+      productsService.sumarStockLote(idproducto, cantidad, idlote),
+    ),
+
+  addStockProducto: (idproducto, cantidad, fecha_vencimiento, fecha_compra, clave) =>
+    unaSolaVez(clave && `lote:${idproducto}:${clave}`, () =>
+      productsService.crearLote(idproducto, cantidad, fecha_vencimiento, fecha_compra),
+    ),
+
+  sumarStockLote: async (idproducto, cantidad, idlote) => {
+    exigirEnteroPositivo(cantidad);
     const result = await query(
       "UPDATE lotes SET stock = stock + $1 WHERE idproducto = $2 AND idlote = $3 AND estado = 0 RETURNING *",
       [cantidad, idproducto, idlote],
     );
 
     if (result.rows.length === 0) {
-      throw new Error("Producto no encontrada");
+      throw new Error("No se encontró el lote del producto");
     }
 
     return result.rows[0];
   },
   
-  addStockProducto: async (idproducto, cantidad, fecha_vencimiento, fecha_compra) => {
+  crearLote: async (idproducto, cantidad, fecha_vencimiento, fecha_compra) => {
+    exigirEnteroPositivo(cantidad);
+    exigirFechaVigente([{ fecha_vencimiento }]);
     const result = await query(
       `
         INSERT INTO public.lotes(idproducto, stock, fecha_vencimiento, fecha_compra)
@@ -1144,7 +1136,7 @@ const productsService = {
     );
 
     if (result.rows.length === 0) {
-      throw new Error("Producto no encontrada");
+      throw new Error("No se encontró el lote del producto");
     }
 
     return result.rows[0];
@@ -1152,9 +1144,10 @@ const productsService = {
 
   createUbicacion: async (data) => {
     const result = await query(
-      "INSERT INTO ubicaciones (nombre) VALUES ($1) RETURNING *",
+      "INSERT INTO ubicaciones (nombre) VALUES ($1) ON CONFLICT (nombre) DO UPDATE SET estado = 0 WHERE ubicaciones.estado <> 0 RETURNING *",
       [data.nombre]
     );
+    if (result.rows.length === 0) throw new Error("Ya existe un registro con ese nombre");
     return result.rows[0];
   },
 
@@ -1181,9 +1174,10 @@ const productsService = {
 
   createCategoria: async (data) => {
     const result = await query(
-      "INSERT INTO categorias (nombre) VALUES ($1) RETURNING *",
+      "INSERT INTO categorias (nombre) VALUES ($1) ON CONFLICT (nombre) DO UPDATE SET estado = 0 WHERE categorias.estado <> 0 RETURNING *",
       [data.nombre]
     );
+    if (result.rows.length === 0) throw new Error("Ya existe un registro con ese nombre");
     return result.rows[0];
   },
 

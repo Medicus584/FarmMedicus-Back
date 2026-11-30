@@ -46,7 +46,7 @@ const cotizacionesController = {
         items
       };
 
-      const nuevaCotizacion = await cotizacionesService.createCotizacion(cotizacionData);
+      const nuevaCotizacion = await cotizacionesService.createCotizacion(cotizacionData, req.user.idusuario);
       res.status(201).json(nuevaCotizacion);
     } catch (error) {
       console.error("Error en createCotizacion:", error);

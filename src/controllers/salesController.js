@@ -14,10 +14,10 @@ const processSale = async (req, res) => {
   try {
     const saleData = req.body;
 
-    const userId = saleData.userId || req.headers["user-id"];
+    const userId = req.user?.idusuario;
 
     if (!userId) {
-      return res.status(401).json({ error: "Se requiere ID de usuario" });
+      return res.status(401).json({ error: "Se requiere iniciar sesión" });
     }
 
     const result = await salesService.processSale(saleData, userId);

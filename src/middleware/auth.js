@@ -109,7 +109,11 @@ const authorize = (requiredRoles) => {
   };
 };
 
+const adminParaEscribir = (req, res, next) =>
+  ["GET", "HEAD", "OPTIONS"].includes(req.method) ? next() : authorize(["Admin"])(req, res, next);
+
 module.exports = {
   authenticate,
   authorize,
+  adminParaEscribir,
 };

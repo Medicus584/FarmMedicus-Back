@@ -1,5 +1,6 @@
 // src/services/cashService.js
 const { query, pool } = require("../../db");
+const { bloquearCaja } = require("../utils/operaciones");
 
 exports.getCashStatus = async () => {
   try {
@@ -66,27 +67,25 @@ exports.getUserTransactions = async (userId) => {
 };
 
 exports.createTransaction = async ({ tipoMovimiento, descripcion, monto, userId }) => {
+  if (!["Ingreso", "Egreso"].includes(tipoMovimiento)) {
+    throw new Error("Tipo de movimiento no válido");
+  }
+  if (!Number.isFinite(monto) || monto <= 0) {
+    throw new Error("El monto debe ser mayor a 0");
+  }
+
   const client = await pool.connect();
-  
+
   try {
     await client.query('BEGIN');
-    
+
     // 1. Obtener la caja actual (la última)
-    const cajaQuery = `
-      SELECT idcaja, estado, total
-      FROM caja 
-      ORDER BY idcaja DESC 
-      LIMIT 1
-    `;
-    
-    const cajaResult = await client.query(cajaQuery);
-    
-    if (cajaResult.rows.length === 0) {
+    const cajaActual = await bloquearCaja(client);
+
+    if (!cajaActual) {
       throw new Error("No se encontró caja");
     }
-    
-    const cajaActual = cajaResult.rows[0];
-    
+
     if (cajaActual.estado !== 'abierta') {
       throw new Error("La caja no está abierta para realizar transacciones");
     }
@@ -166,6 +165,10 @@ exports.createTransaction = async ({ tipoMovimiento, descripcion, monto, userId 
 };
 
 exports.openCash = async ({ montoInicial, userId }) => {
+  if (!Number.isFinite(montoInicial) || montoInicial < 0) {
+    throw new Error("El monto inicial no es válido");
+  }
+
   const client = await pool.connect();
   
   try {
@@ -176,6 +179,7 @@ exports.openCash = async ({ montoInicial, userId }) => {
       SELECT idcaja, estado, total FROM caja 
       ORDER BY idcaja DESC 
       LIMIT 1
+      FOR UPDATE
     `;
     
     const cajaActualResult = await client.query(cajaActualQuery);
@@ -255,6 +259,7 @@ exports.closeCash = async ({ userId }) => {
       WHERE estado = 'abierta'
       ORDER BY idcaja DESC 
       LIMIT 1
+      FOR UPDATE
     `;
     
     const cajaResult = await client.query(cajaQuery);

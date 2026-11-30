@@ -1,6 +1,7 @@
 // src/services/ventasService.js
 const { query } = require("../../db");
 const { pool } = require("../../db");
+const { registrarEnCaja } = require("../utils/operaciones");
 
 const ventasService = {
   getUsuariosVentas: async () => {
@@ -414,7 +415,7 @@ const ventasService = {
       const ventaResult = await client.query(
         `SELECT v.idventa, v.idusuario, v.metodo_pago, v.total, v.sub_total,
                 v.descuento, v.fecha_hora, v.descripcion
-         FROM ventas v WHERE v.idventa = $1`,
+         FROM ventas v WHERE v.idventa = $1 FOR UPDATE`,
         [idNum]
       );
 
@@ -423,6 +424,12 @@ const ventasService = {
       }
 
       const venta = ventaResult.rows[0];
+      if (/\(cotización COT-\d+/.test(venta.descripcion || "")) {
+        throw new Error(
+          "Esta venta proviene de una cotización y no se puede anular desde aquí: quedaría marcada como entregada y pagada"
+        );
+      }
+
       const montoTotal = parseFloat(venta.total || 0);
       const esEfectivo = venta.metodo_pago === 'Efectivo';
 
@@ -431,58 +438,35 @@ const ventasService = {
                 p.nombre as nombre_producto
          FROM detalle_ventas dv
          INNER JOIN productos p ON dv.idproducto = p.idproducto
-         WHERE dv.idventa = $1`,
+         WHERE dv.idventa = $1
+         ORDER BY dv.idlote NULLS LAST, dv.iddetalle_venta`,
         [idNum]
       );
 
       const detalles = detallesResult.rows;
 
       for (const detalle of detalles) {
-        if (detalle.idlote) {
-          const loteResult = await client.query(
-            `SELECT stock FROM lotes WHERE idlote = $1`,
-            [detalle.idlote]
-          );
-
-          if (loteResult.rows.length > 0) {
-            const stockActual = loteResult.rows[0].stock || 0;
-            const nuevoStock = stockActual + detalle.cantidad;
-
-            await client.query(
-              `UPDATE lotes SET stock = $1 WHERE idlote = $2`,
-              [nuevoStock, detalle.idlote]
-            );
-          }
-        }
+        // Ventas antiguas no guardaban el lote: se devuelve al que vence más tarde.
+        // Si el lote fue eliminado después de vender, se reactiva solo con lo devuelto.
+        await client.query(
+          `UPDATE lotes
+           SET stock = CASE WHEN estado = 0 THEN stock ELSE 0 END + $1, estado = 0
+           WHERE idlote = COALESCE($2::int, (
+             SELECT l.idlote FROM lotes l
+             WHERE l.idproducto = $3 AND l.estado = 0
+             ORDER BY l.fecha_vencimiento DESC NULLS LAST LIMIT 1
+           ))`,
+          [detalle.cantidad, detalle.idlote, detalle.idproducto]
+        );
       }
 
       if (esEfectivo) {
-        const cajaResult = await client.query(
-          `SELECT idcaja, total FROM caja WHERE nombre_caja = 'Caja Principal'`
-        );
-
-        if (cajaResult.rows.length === 0) {
-          throw new Error("No se encontró la caja principal");
-        }
-
-        const caja = cajaResult.rows[0];
-        const idCaja = caja.idcaja;
-        const totalActual = parseFloat(caja.total || 0);
-        const nuevoTotal = totalActual - montoTotal;
-
-        await client.query(
-          `UPDATE caja SET total = $1 WHERE idcaja = $2`,
-          [nuevoTotal, idCaja]
-        );
-
-        await client.query(
-          `INSERT INTO transaccion_caja (
-            idcaja, idusuario, monto_nuevo, monto_anterior, monto,
-            tipo_movimiento, descripcion, fecha
-          ) VALUES ($1, $2, $3, $4, $5, 'egreso', $6, TIMEZONE('America/La_Paz', NOW()))`,
-          [idCaja, usuarioId, nuevoTotal, totalActual, montoTotal,
-           `ANULACIÓN - Devolución efectivo Venta #${idNum}`]
-        );
+        await registrarEnCaja(client, {
+          tipo: "egreso",
+          descripcion: `ANULACIÓN - Devolución efectivo Venta #${idNum}`,
+          monto: montoTotal,
+          idusuario: usuarioId,
+        });
 
         await client.query(
           `UPDATE transaccion_caja SET idventa = NULL WHERE idventa = $1 AND tipo_movimiento = 'ingreso'`,

@@ -102,14 +102,3 @@ exports.getUsuariosCaja = async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 };
-
-exports.createTransaccionCaja = async (req, res) => {
-  try {
-    const transaccionData = req.body;
-    const nuevaTransaccion = await cajaService.createTransaccionCaja(transaccionData);
-    res.status(201).json(nuevaTransaccion);
-  } catch (error) {
-    console.error("Error en createTransaccionCaja:", error);
-    res.status(500).json({ error: error.message });
-  }
-};

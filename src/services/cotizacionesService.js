@@ -1,20 +1,16 @@
 const { query, pool } = require("../../db");
 
+const CAMPOS_EDITABLES = [
+  "vigencia", "cliente_nombre", "cliente_telefono", "cliente_direccion",
+  "tipo_pago", "sub_total", "descuento", "total", "abono", "saldo",
+];
+
 const cotizacionesService = {
-  createCotizacion: async (cotizacionData) => {
+  createCotizacion: async (cotizacionData, idusuario) => {
     const client = await pool.connect();
     
     try {
       await client.query('BEGIN');
-      
-      const usuarioSql = 'SELECT idusuario FROM usuarios WHERE estado = 0 LIMIT 1';
-      const usuarioResult = await client.query(usuarioSql);
-      
-      if (usuarioResult.rows.length === 0) {
-        throw new Error("No se encontró usuario activo");
-      }
-      
-      const idusuario = usuarioResult.rows[0].idusuario;
       
       const insertCotizacionSql = `
         INSERT INTO cotizaciones (
@@ -148,7 +144,7 @@ const cotizacionesService = {
       let paramCount = 1;
       
       for (const [key, value] of Object.entries(updateData)) {
-        if (key !== 'items' && value !== undefined) {
+        if (CAMPOS_EDITABLES.includes(key) && value !== undefined) {
           fields.push(`${key} = $${paramCount}`);
           values.push(value);
           paramCount++;

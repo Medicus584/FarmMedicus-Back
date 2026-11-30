@@ -9,7 +9,6 @@ const app = express();
 const authRoutes = require('./src/routes/authRoutes');
 const ManagementSectionRoutes = require("./src/routes/ManagementSectionRoutes");
 const productsRoutes = require('./src/routes/productsRoutes');
-const formularioProductoRoutes = require("./src/routes/FormularioProductoRoutes");
 const notesRoutes = require('./src/routes/notesRoutes');  
 const usersRoutes = require('./src/routes/usersRoutes');
 const ventasRoutes = require('./src/routes/ventasRoutes');
@@ -23,25 +22,23 @@ const cajaRoutes = require('./src/routes/cajaRoutes');
 const cashRoutes = require("./src/routes/cashRoutes");
 const pagosRoutes = require('./src/routes/pagosRoutes');
 const ecommerceRoutes = require('./src/routes/ecommerceRoutes');
+const { authenticate, adminParaEscribir } = require("./src/middleware/auth");
 
-// Lista de orígenes permitidos
+// Lista de orígenes permitidos (comparación exacta; incluye vistas previas de Netlify)
 const allowedOrigins = [
   "http://localhost:8080",
   "http://localhost:3000",
   "https://lumyra-farmacia.netlify.app",
   "https://farmmedicus-back.onrender.com",
 ];
+const netlifyPreview = /^https:\/\/[a-z0-9-]+--lumyra-farmacia\.netlify\.app$/;
 
 // Opciones de configuración CORS
 const corsOptions = {
   origin: function (origin, callback) {
     if (!origin) return callback(null, true); // permite herramientas como Postman
 
-    if (
-      allowedOrigins.some((allowedOrigin) =>
-        origin.includes(allowedOrigin.replace(/https?:\/\//, ""))
-      )
-    ) {
+    if (allowedOrigins.includes(origin) || netlifyPreview.test(origin)) {
       return callback(null, true);
     }
 
@@ -66,9 +63,14 @@ app.use(express.urlencoded({ extended: true }));
 // Rutas
 //ejempl: app.use("/api/auth", authRoutes);
 app.use('/api', authRoutes);
+// El catálogo (/home) y el login son públicos; todo lo demás exige sesión.
+app.use("/api", (req, res, next) =>
+  req.path.startsWith("/home/") ? next() : authenticate(req, res, next)
+);
+// Consultar lo puede hacer cualquier usuario; modificar productos y catálogos, solo Admin.
+app.use(["/api/productos", "/api/formulario-productos", "/api/management", "/api/ecommerce"], adminParaEscribir);
 app.use("/api", ManagementSectionRoutes);
 app.use('/api', productsRoutes);
-app.use("/api", formularioProductoRoutes);
 app.use('/api/notes', notesRoutes);
 app.use('/api/users', usersRoutes);
 app.use('/api', ventasRoutes);
@@ -107,4 +109,7 @@ const startServer = async () => {
   }
 };
 
-startServer();
+if (require.main === module) startServer();
+
+module.exports = app;
+

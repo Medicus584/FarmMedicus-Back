@@ -9,6 +9,19 @@ const pool = new Pool({
   port: process.env.DB_PORT,
 });
 
+// Producción (Supabase) trabaja en UTC: sin esto, después de las 20:00 de Bolivia
+// CURRENT_DATE ya es "mañana" y fallan ventas de hoy, vencimientos, notas, etc.
+pool.on("connect", (client) => {
+  client
+    .query("SET TIME ZONE 'America/La_Paz'")
+    .catch((error) => console.error("No se pudo fijar la zona horaria:", error.message));
+});
+
+// Sin este manejador, una conexión inactiva que se corta tumba todo el servidor.
+pool.on("error", (error) => {
+  console.error("Conexión inactiva con PostgreSQL perdida:", error.message);
+});
+
 // Función para ejecutar consultas
 const query = async (text, params) => {
   try {
@@ -26,7 +39,8 @@ const query = async (text, params) => {
 // Conexión a la base de datos
 const connectDB = async () => {
   try {
-    await pool.connect();
+    const client = await pool.connect();
+    client.release();
     console.log("PostgreSQL conectado correctamente 🚀");
     return pool;
   } catch (error) {

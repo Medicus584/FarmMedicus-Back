@@ -1,4 +1,5 @@
 const { query, pool } = require("../../db");
+const { exigirEnteroPositivo, registrarEnCaja } = require("../utils/operaciones");
 
 exports.obtenerPagosPendientes = async () => {
   try {
@@ -68,7 +69,7 @@ exports.procesarPagoCotizacion = async ({ idcotizacion, monto, metodoPago, idusu
 
     // 1. Verificar que la cotización existe y tiene saldo pendiente
     const cotizacionResult = await client.query(
-      'SELECT saldo, total FROM cotizaciones WHERE idcotizacion = $1 AND estado = 0',
+      'SELECT saldo, total FROM cotizaciones WHERE idcotizacion = $1 AND estado = 0 FOR UPDATE',
       [idcotizacion]
     );
 
@@ -78,6 +79,10 @@ exports.procesarPagoCotizacion = async ({ idcotizacion, monto, metodoPago, idusu
 
     const cotizacion = cotizacionResult.rows[0];
     const saldoPendiente = parseFloat(cotizacion.saldo);
+
+    if (!(monto > 0)) {
+      throw new Error("El monto a pagar debe ser mayor a 0");
+    }
 
     if (monto > saldoPendiente) {
       throw new Error("El monto a pagar excede el saldo pendiente");
@@ -94,37 +99,12 @@ exports.procesarPagoCotizacion = async ({ idcotizacion, monto, metodoPago, idusu
 
     // 3. Solo registrar en caja si el método de pago es efectivo
     if (metodoPago === 'efectivo') {
-      // Obtener el último estado de caja del usuario
-      const estadoCajaQuery = `
-        SELECT idestado_caja, estado, monto_final
-        FROM estado_caja 
-        WHERE idusuario = $1 
-        ORDER BY idestado_caja DESC 
-        LIMIT 1
-      `;
-      
-      const estadoCajaResult = await client.query(estadoCajaQuery, [idusuario]);
-      
-      if (estadoCajaResult.rows.length === 0 || estadoCajaResult.rows[0].estado !== 'abierta') {
-        throw new Error("La caja no está abierta para realizar transacciones");
-      }
-      
-      const idestado_caja = estadoCajaResult.rows[0].idestado_caja;
-
-      // Registrar transacción en caja
-      await client.query(
-        `
-        INSERT INTO transacciones_caja (tipo_movimiento, descripcion, monto, fecha, idestado_caja, idusuario)
-        VALUES ('Ingreso', 'Pago de cotización COT-${idcotizacion}', $1, TIMEZONE('America/La_Paz', NOW()), $2, $3)
-        `,
-        [monto, idestado_caja, idusuario]
-      );
-
-      // Actualizar monto final en estado_caja
-      await client.query(
-        `UPDATE estado_caja SET monto_final = monto_final + $1 WHERE idestado_caja = $2`,
-        [monto, idestado_caja]
-      );
+      await registrarEnCaja(client, {
+        tipo: 'ingreso',
+        descripcion: `Pago de cotización COT-${idcotizacion}`,
+        monto,
+        idusuario,
+      });
     }
 
     await client.query('COMMIT');
@@ -151,7 +131,7 @@ exports.actualizarEntregasProductos = async ({ idcotizacion, productos, montoPag
 
     // Obtener información de la cotización
     const cotizacionInfo = await client.query(
-      'SELECT cliente_nombre, saldo, total FROM cotizaciones WHERE idcotizacion = $1 AND estado = 0',
+      'SELECT cliente_nombre, saldo, total FROM cotizaciones WHERE idcotizacion = $1 AND estado = 0 FOR UPDATE',
       [idcotizacion]
     );
 
@@ -166,7 +146,7 @@ exports.actualizarEntregasProductos = async ({ idcotizacion, productos, montoPag
     console.log('Saldo actual:', saldoActual, 'Total cotización:', totalCotizacion);
 
     // Validar monto de pago
-    if (montoPago > 0 && montoPago > saldoActual) {
+    if (!(montoPago >= 0) || montoPago > saldoActual) {
       throw new Error(`El monto a pagar (Bs ${montoPago}) excede el saldo pendiente (Bs ${saldoActual})`);
     }
 
@@ -181,25 +161,27 @@ exports.actualizarEntregasProductos = async ({ idcotizacion, productos, montoPag
       // Si no hay cantidad entregada, continuar con el siguiente producto
       if (!cantidadEntregada || cantidadEntregada <= 0) continue;
 
+      exigirEnteroPositivo(cantidadEntregada);
       productosEntregados = true;
 
       console.log(`Procesando entrega: producto ${idproducto}, cantidad: ${cantidadEntregada}`);
 
-      // Verificar stock
-      const stockResult = await client.query(
-        'SELECT stock, nombre FROM productos WHERE idproducto = $1',
+      // Lotes vigentes, primero el que vence antes. Quedan bloqueados hasta terminar.
+      const lotesResult = await client.query(
+        `SELECT l.idlote, l.stock, p.nombre
+         FROM lotes l JOIN productos p ON p.idproducto = l.idproducto
+         WHERE l.idproducto = $1 AND l.estado = 0 AND l.stock > 0
+           AND (l.fecha_vencimiento IS NULL OR l.fecha_vencimiento >= CURRENT_DATE)
+         ORDER BY l.fecha_vencimiento NULLS LAST, l.idlote
+         FOR UPDATE OF l`,
         [idproducto]
       );
 
-      if (stockResult.rows.length === 0) {
-        throw new Error(`El producto ${idproducto} no existe`);
-      }
-
-      const stockActual = stockResult.rows[0].stock;
-      const nombreProducto = stockResult.rows[0].nombre;
+      const stockActual = lotesResult.rows.reduce((suma, lote) => suma + lote.stock, 0);
 
       if (cantidadEntregada > stockActual) {
-        throw new Error(`Stock insuficiente para ${nombreProducto}. Stock disponible: ${stockActual}`);
+        const nombre = lotesResult.rows[0]?.nombre || `el producto ${idproducto}`;
+        throw new Error(`Stock insuficiente para ${nombre}. Stock disponible: ${stockActual}`);
       }
 
       // Obtener información del producto y cantidad pendiente
@@ -249,21 +231,21 @@ exports.actualizarEntregasProductos = async ({ idcotizacion, productos, montoPag
         );
       }
 
-      // Actualizar stock del producto
-      await client.query(
-        'UPDATE productos SET stock = stock - $1 WHERE idproducto = $2',
-        [cantidadEntregada, idproducto]
-      );
-
-      console.log(`Stock actualizado para ${productoNombre}: -${cantidadEntregada} unidades`);
-
-      // Agregar item para la venta (solo para registrar los productos entregados)
-      itemsVenta.push({
-        idproducto: idproducto,
-        cantidad: cantidadEntregada,
-        precio_unitario: precioUnitario,
-        subtotal_linea: precioUnitario * cantidadEntregada
-      });
+      // Descontar de los lotes; cada lote usado queda como una línea de la venta
+      let restante = cantidadEntregada;
+      for (const lote of lotesResult.rows) {
+        if (restante === 0) break;
+        const tomar = Math.min(lote.stock, restante);
+        await client.query('UPDATE lotes SET stock = stock - $1 WHERE idlote = $2', [tomar, lote.idlote]);
+        itemsVenta.push({
+          idproducto,
+          idlote: lote.idlote,
+          cantidad: tomar,
+          precio_unitario: precioUnitario,
+          subtotal_linea: precioUnitario * tomar
+        });
+        restante -= tomar;
+      }
 
       // Agregar a descripción
       descripcionItems.push(`${cantidadEntregada} ${productoNombre}`);
@@ -307,9 +289,9 @@ exports.actualizarEntregasProductos = async ({ idcotizacion, productos, montoPag
       if (productosEntregados && itemsVenta.length > 0) {
         for (const item of itemsVenta) {
           await client.query(
-            `INSERT INTO detalle_ventas (idventa, idproducto, cantidad, precio_unitario, subtotal_linea) 
-             VALUES ($1, $2, $3, $4, $5)`,
-            [idventa, item.idproducto, item.cantidad, item.precio_unitario, item.subtotal_linea]
+            `INSERT INTO detalle_ventas (idventa, idproducto, idlote, cantidad, precio_unitario, subtotal_linea) 
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [idventa, item.idproducto, item.idlote, item.cantidad, item.precio_unitario, item.subtotal_linea]
           );
         }
         console.log('Detalles de venta insertados:', itemsVenta.length, 'items');
@@ -317,36 +299,13 @@ exports.actualizarEntregasProductos = async ({ idcotizacion, productos, montoPag
 
       // Registrar en caja solo si es efectivo y hay monto
       if (metodoPago === 'efectivo' && montoPago > 0) {
-        const estadoCajaQuery = `
-          SELECT idestado_caja, estado, monto_final
-          FROM estado_caja 
-          WHERE idusuario = $1 
-          ORDER BY idestado_caja DESC 
-          LIMIT 1
-        `;
-        
-        const estadoCajaResult = await client.query(estadoCajaQuery, [idusuario]);
-        
-        if (estadoCajaResult.rows.length > 0 && estadoCajaResult.rows[0].estado === 'abierta') {
-          const idestado_caja = estadoCajaResult.rows[0].idestado_caja;
-
-          // MISMA DESCRIPCIÓN QUE EN VENTAS Y MISMO MONTO
-          await client.query(
-            `INSERT INTO transacciones_caja (idestado_caja, tipo_movimiento, descripcion, monto, fecha, idusuario, idventa)
-             VALUES ($1, 'Ingreso', $2, $3, TIMEZONE('America/La_Paz', NOW()), $4, $5)`,
-            [idestado_caja, descripcionVenta, montoPago, idusuario, idventa]
-          );
-
-          // Actualizar monto final en estado_caja
-          await client.query(
-            `UPDATE estado_caja SET monto_final = monto_final + $1 WHERE idestado_caja = $2`,
-            [montoPago, idestado_caja]
-          );
-
-          console.log('Transacción de caja registrada. Monto:', montoPago);
-        } else {
-          throw new Error("La caja no está abierta para registrar pagos en efectivo");
-        }
+        await registrarEnCaja(client, {
+          tipo: 'ingreso',
+          descripcion: descripcionVenta,
+          monto: montoPago,
+          idusuario,
+          idventa,
+        });
       }
     } else {
       // Este caso no debería ocurrir porque el frontend valida que haya al menos productos o monto

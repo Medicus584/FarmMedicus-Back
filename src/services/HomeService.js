@@ -10,7 +10,7 @@ class HomeService {
           p.descripcion,
           p.estado,
           ARRAY_AGG(DISTINCT c.nombre) as categorias,
-          p.stock,
+          (SELECT COALESCE(SUM(lo.stock), 0) FROM lotes lo WHERE lo.idproducto = p.idproducto AND lo.estado = 0 AND (lo.fecha_vencimiento IS NULL OR lo.fecha_vencimiento >= CURRENT_DATE))::int AS stock,
           p.imagen,
           p.precio_venta,
           COALESCE(
@@ -65,7 +65,7 @@ class HomeService {
           p.descripcion,
           p.estado,
           ARRAY_AGG(DISTINCT c.nombre) as categorias,
-          p.stock,
+          (SELECT COALESCE(SUM(lo.stock), 0) FROM lotes lo WHERE lo.idproducto = p.idproducto AND lo.estado = 0 AND (lo.fecha_vencimiento IS NULL OR lo.fecha_vencimiento >= CURRENT_DATE))::int AS stock,
           p.imagen,
           p.precio_venta,
           COALESCE(
@@ -148,7 +148,7 @@ class HomeService {
             p.descripcion,
             p.estado,
             ARRAY_AGG(DISTINCT cat.nombre) as categorias,
-            p.stock,
+            (SELECT COALESCE(SUM(lo.stock), 0) FROM lotes lo WHERE lo.idproducto = p.idproducto AND lo.estado = 0 AND (lo.fecha_vencimiento IS NULL OR lo.fecha_vencimiento >= CURRENT_DATE))::int AS stock,
             p.imagen,
             p.precio_venta,
             COALESCE(

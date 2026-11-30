@@ -17,10 +17,10 @@ const getLowStockAlerts = async (filters = {}) => {
         p.stock_minimo,
         p.imagen
       FROM productos p
-      INNER JOIN ubicaciones u ON p.idubicacion = u.idubicacion
+      LEFT JOIN ubicaciones u ON p.idubicacion = u.idubicacion
       LEFT JOIN laboratorios la ON p.idlaboratorio = la.idlaboratorio
       LEFT JOIN LATERAL (
-        SELECT SUM(lo.stock) as stock_total
+        SELECT COALESCE(SUM(lo.stock), 0) as stock_total
         FROM lotes lo
         WHERE lo.idproducto = p.idproducto AND lo.estado = 0
           AND (lo.fecha_vencimiento >= CURRENT_DATE OR lo.stock > 0 OR lo.fecha_vencimiento IS NULL)
@@ -110,7 +110,7 @@ const getExpirationAlerts = async (filters = {}) => {
       WHERE l.estado = 0 
         AND p.estado = 0 
         AND l.stock > 0 
-        AND l.fecha_vencimiento >= CURRENT_DATE
+        AND l.fecha_vencimiento IS NOT NULL
         AND (l.fecha_vencimiento - CURRENT_DATE) <= 365
     `;
 
@@ -129,11 +129,11 @@ const getExpirationAlerts = async (filters = {}) => {
       paramCount++;
     }
 
-    // Rojo: 0 a 6 meses (0 a 180 días)
+    // Rojo: ya vencidos y hasta 6 meses (180 días)
     // Amarillo: 7 a 9 meses (181 a 270 días)
     // Verde: 10 a 12 meses (271 a 365 días)
     if (prioridad === 'rojo') {
-      sql += ` AND (l.fecha_vencimiento - CURRENT_DATE) >= 0 AND (l.fecha_vencimiento - CURRENT_DATE) <= 180`;
+      sql += ` AND (l.fecha_vencimiento - CURRENT_DATE) <= 180`;
     } else if (prioridad === 'amarillo') {
       sql += ` AND (l.fecha_vencimiento - CURRENT_DATE) >= 181 AND (l.fecha_vencimiento - CURRENT_DATE) <= 270`;
     } else if (prioridad === 'verde') {
