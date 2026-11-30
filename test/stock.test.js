@@ -268,6 +268,10 @@ test("API: exige sesión y rol, y usa el usuario de la sesión", async () => {
     for (const [m, u] of [["DELETE", "/ventas/1/anular"], ["GET", "/ventas/ventas"], ["DELETE", "/productos/1"], ["POST", "/cash/open"]]) {
       assert.equal(await status(m, u), 401, u);
     }
+    for (const m of ["GET", "HEAD"]) assert.equal(await status(m, "/notes/notes"), 200); // UptimeRobot
+    for (const [m, u] of [["POST", "/notes/notes"], ["PUT", "/notes/notes/1"], ["DELETE", "/notes/notes/1"]]) {
+      assert.equal(await status(m, u), 401, m + u);
+    }
     assert.equal(await status("GET", "/auth/verify", tok(1)), 200);
     assert.equal(await status("GET", "/users", tok(2)), 403);
     assert.equal(await status("GET", "/users", tok(1)), 200);

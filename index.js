@@ -64,8 +64,12 @@ app.use(express.urlencoded({ extended: true }));
 //ejempl: app.use("/api/auth", authRoutes);
 app.use('/api', authRoutes);
 // El catálogo (/home) y el login son públicos; todo lo demás exige sesión.
+// GET/HEAD de /notes/notes también es público: lo consulta UptimeRobot.
+const esMonitoreo = (req) =>
+  ["GET", "HEAD"].includes(req.method) && /^\/notes\/notes\/?$/.test(req.path);
+
 app.use("/api", (req, res, next) =>
-  req.path.startsWith("/home/") ? next() : authenticate(req, res, next)
+  req.path.startsWith("/home/") || esMonitoreo(req) ? next() : authenticate(req, res, next)
 );
 // Consultar lo puede hacer cualquier usuario; modificar productos y catálogos, solo Admin.
 app.use(["/api/productos", "/api/formulario-productos", "/api/management", "/api/ecommerce"], adminParaEscribir);
