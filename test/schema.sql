@@ -57,7 +57,7 @@ CREATE TABLE productos (
     idlaboratorio INTEGER REFERENCES laboratorios(idlaboratorio),
     idforma_farmaceutica INTEGER REFERENCES forma_farmaceutica(idforma_farmaceutica),
     estado SMALLINT DEFAULT 0,
-    imagen bytea,
+    imagen TEXT, -- key del objeto en Cloudflare R2 (ej: productos/uuid.jpg)
     precio_venta DOUBLE PRECISION NOT NULL DEFAULT 0.0,
     precio_compra DOUBLE PRECISION NOT NULL DEFAULT 0.0,
     stock_minimo INTEGER NOT NULL DEFAULT 0,

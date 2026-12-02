@@ -1,6 +1,7 @@
 // src/services/productsService.js
 const { query, pool } = require("../../db");
 const { unaSolaVez, hoyBolivia, exigirEnteroPositivo } = require("../utils/operaciones");
+const { subirImagenProducto, urlImagen } = require("../utils/r2");
 
 // Los nombres y códigos son únicos en la base incluso entre registros eliminados.
 // Al reutilizar el código de un producto eliminado, se libera.
@@ -219,15 +220,7 @@ const productsService = {
 
     const producto = result.rows[0];
 
-    let imagenBase64 = "";
-    if (producto.imagen) {
-      try {
-        const base64 = producto.imagen.toString("base64");
-        imagenBase64 = `data:image/jpeg;base64,${base64}`;
-      } catch (error) {
-        console.error(`Error al convertir imagen del producto ${producto.idproducto}:`, error);
-      }
-    }
+    const imagenBase64 = urlImagen(producto.imagen);
 
     const similaresResult = await query(
       `
@@ -363,18 +356,7 @@ const productsService = {
 
     const productos = await Promise.all(
       result.rows.map(async (producto) => {
-        let imagenBase64 = "";
-        if (producto.imagen) {
-          try {
-            const base64 = producto.imagen.toString("base64");
-            imagenBase64 = `data:image/jpeg;base64,${base64}`;
-          } catch (error) {
-            console.error(
-              `Error al convertir imagen del producto ${producto.idproducto}:`,
-              error,
-            );
-          }
-        }
+        const imagenBase64 = urlImagen(producto.imagen);
 
         const similaresResult = await query(
           `
@@ -553,18 +535,7 @@ const productsService = {
 
     const productos = await Promise.all(
       result.rows.map(async (producto) => {
-        let imagenBase64 = "";
-        if (producto.imagen) {
-          try {
-            const base64 = producto.imagen.toString("base64");
-            imagenBase64 = `data:image/jpeg;base64,${base64}`;
-          } catch (error) {
-            console.error(
-              `Error al convertir imagen del producto ${producto.idproducto}:`,
-              error,
-            );
-          }
-        }
+        const imagenBase64 = urlImagen(producto.imagen);
 
         const similaresResult = await query(
           `
@@ -689,19 +660,7 @@ const productsService = {
 
     const producto = result.rows[0];
 
-    let imagenBase64 = "";
-    if (producto.imagen) {
-      try {
-        const base64 = producto.imagen.toString("base64");
-        imagenBase64 = `data:image/jpeg;base64,${base64}`;
-      } catch (error) {
-        console.error(
-          `Error al convertir imagen del producto ${producto.idproducto}:`,
-          error,
-        );
-        imagenBase64 = "";
-      }
-    }
+    const imagenBase64 = urlImagen(producto.imagen);
 
     const similaresResult = await query(
       `
@@ -879,16 +838,7 @@ const productsService = {
 
       await liberarCodigosDeEliminados(client, productoData);
 
-      let imagenBuffer = null;
-      if (imagenFile) {
-        if (imagenFile.buffer) {
-          imagenBuffer = imagenFile.buffer;
-        } else if (imagenFile.data) {
-          imagenBuffer = Buffer.from(imagenFile.data);
-        } else {
-          imagenBuffer = Buffer.from(imagenFile);
-        }
-      }
+      const imagenKey = await subirImagenProducto(imagenFile);
 
       const productoResult = await client.query(
         `INSERT INTO productos (
@@ -901,7 +851,7 @@ const productsService = {
           productoData.nombre,
           productoData.descripcion,
           productoData.idubicacion,
-          imagenBuffer,
+          imagenKey,
           productoData.precio_compra,
           productoData.precio_venta,
           productoData.idlaboratorio,
@@ -993,16 +943,7 @@ const productsService = {
 
       await liberarCodigosDeEliminados(client, productoData);
 
-      let imagenBuffer = null;
-      if (imagenFile) {
-        if (imagenFile.buffer) {
-          imagenBuffer = imagenFile.buffer;
-        } else if (imagenFile.data) {
-          imagenBuffer = Buffer.from(imagenFile.data);
-        } else {
-          imagenBuffer = Buffer.from(imagenFile);
-        }
-      }
+      const imagenKey = await subirImagenProducto(imagenFile);
 
       let updateQuery = `
         UPDATE productos SET 
@@ -1031,9 +972,9 @@ const productsService = {
         productoData.idforma_farmaceutica,
       ];
 
-      if (imagenBuffer) {
+      if (imagenKey) {
         updateQuery += `, imagen = $11 WHERE idproducto = $12`;
-        queryParams.push(imagenBuffer, id);
+        queryParams.push(imagenKey, id);
       } else {
         updateQuery += ` WHERE idproducto = $11`;
         queryParams.push(id);

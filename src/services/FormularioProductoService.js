@@ -1,4 +1,5 @@
 const { pool } = require("../../db");
+const { subirImagenProducto, urlImagen } = require("../utils/r2");
 
 const resolverCategorias = async (client, categorias) => {
 	const recibidos = (categorias || []).map((c) => parseInt(c, 10));
@@ -33,16 +34,7 @@ class FormularioProductoService {
 		try {
 			await client.query('BEGIN');
 
-			let imagenBuffer = null;
-			if (imagenFile) {
-				if (imagenFile.buffer) {
-					imagenBuffer = imagenFile.buffer;
-				} else if (imagenFile.data) {
-					imagenBuffer = Buffer.from(imagenFile.data);
-				} else {
-					imagenBuffer = Buffer.from(imagenFile);
-				}
-			}
+			const imagenKey = await subirImagenProducto(imagenFile);
 
 			const productoResult = await client.query(
 				`INSERT INTO productos (
@@ -53,7 +45,7 @@ class FormularioProductoService {
 					productoData.nombre, 
 					productoData.descripcion, 
 					productoData.idubicacion,
-					imagenBuffer,
+					imagenKey,
 					productoData.precio_compra,
 					productoData.precio_venta,
 					productoData.stock
@@ -100,16 +92,7 @@ class FormularioProductoService {
         throw new Error("Producto no encontrado");
       }
 
-      let imagenBuffer = null;
-      if (imagenFile) {
-        if (imagenFile.buffer) {
-          imagenBuffer = imagenFile.buffer;
-        } else if (imagenFile.data) {
-          imagenBuffer = Buffer.from(imagenFile.data);
-        } else {
-          imagenBuffer = Buffer.from(imagenFile);
-        }
-      }
+      const imagenKey = await subirImagenProducto(imagenFile);
 
       // Actualizar producto principal
       await client.query(
@@ -117,7 +100,7 @@ class FormularioProductoService {
           nombre = $1, 
           descripcion = $2, 
           idubicacion = $3, 
-          imagen = $4, 
+          imagen = COALESCE($4, imagen),
           precio_compra = $5, 
           precio_venta = $6, 
           stock = $7,
@@ -128,7 +111,7 @@ class FormularioProductoService {
           productoData.nombre, 
           productoData.descripcion, 
           productoData.idubicacion,
-          imagenBuffer,
+          imagenKey,
           productoData.precio_compra,
           productoData.precio_venta,
           productoData.stock,
@@ -185,16 +168,7 @@ class FormularioProductoService {
 
     const producto = result.rows[0];
 
-    let imagenBase64 = '';
-    if (producto.imagen) {
-      try {
-        const base64 = producto.imagen.toString('base64');
-        imagenBase64 = `data:image/jpeg;base64,${base64}`;
-      } catch (error) {
-        console.error(`Error al convertir imagen del producto ${producto.idproducto}:`, error);
-        imagenBase64 = '';
-      }
-    }
+    const imagenBase64 = urlImagen(producto.imagen);
 
     const productoProcesado = {
       idproducto: producto.idproducto,

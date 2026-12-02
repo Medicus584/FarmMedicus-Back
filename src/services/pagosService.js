@@ -1,5 +1,6 @@
 const { query, pool } = require("../../db");
 const { exigirEnteroPositivo, registrarEnCaja } = require("../utils/operaciones");
+const { urlImagen } = require("../utils/r2");
 
 exports.obtenerPagosPendientes = async () => {
   try {
@@ -21,15 +22,7 @@ exports.obtenerPagosPendientes = async () => {
               'precio_unitario', dc.precio_unitario,
               'cantidad', dc.cantidad,
               'cantidad_pendiente', COALESCE(ppc.cantidad_pendiente, dc.cantidad),
-              'imagen', (
-                SELECT 
-                  CASE 
-                    WHEN p.imagen IS NOT NULL THEN 
-                      'data:image/jpeg;base64,' || encode(p.imagen, 'base64')
-                    ELSE NULL
-                  END
-                LIMIT 1
-              )
+              'imagen', p.imagen
             )
           ) FILTER (WHERE p.idproducto IS NOT NULL),
           '[]'::json

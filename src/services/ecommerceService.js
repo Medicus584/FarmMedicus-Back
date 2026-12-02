@@ -1,5 +1,8 @@
 // src/services/ecommerceService.js
 const { query, pool } = require("../../db");
+const { urlImagen } = require("../utils/r2");
+
+const conUrlImagen = (rows) => rows.map((row) => ({ ...row, imagen: urlImagen(row.imagen) }));
 
 const getCarruseles = async () => {
   const result = await query(
@@ -141,7 +144,7 @@ const getProductos = async () => {
   const result = await query(
     "SELECT p.idproducto, p.nombre, p.descripcion, p.idubicacion, p.estado, p.precio_venta, p.precio_compra, (SELECT COALESCE(SUM(lo.stock), 0) FROM lotes lo WHERE lo.idproducto = p.idproducto AND lo.estado = 0 AND (lo.fecha_vencimiento IS NULL OR lo.fecha_vencimiento >= CURRENT_DATE))::int AS stock, p.stock_minimo, p.imagen FROM productos p WHERE p.estado = 0 ORDER BY p.idproducto DESC"
   );
-  return result.rows;
+  return conUrlImagen(result.rows);
 };
 
 const getProductoCategorias = async (idProducto) => {

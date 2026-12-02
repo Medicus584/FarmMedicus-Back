@@ -1,5 +1,6 @@
 // src/services/alertsService.js
 const { query } = require("../../db");
+const { urlImagen } = require("../utils/r2");
 
 const getLowStockAlerts = async (filters = {}) => {
   try {
@@ -69,7 +70,7 @@ const getLowStockAlerts = async (filters = {}) => {
       laboratorio: row.laboratorio || 'Sin laboratorio',
       stock: parseInt(row.stock, 10),
       stock_minimo: parseInt(row.stock_minimo, 10),
-      imagen: row.imagen ? row.imagen.toString('base64') : ''
+      imagen: urlImagen(row.imagen)
     }));
 
     return {
@@ -161,7 +162,7 @@ const getExpirationAlerts = async (filters = {}) => {
       stock: parseInt(row.stock, 10),
       fechaVencimiento: row.fechaVencimiento,
       diasRestantes: parseInt(row.diasRestantes, 10),
-      imagen: row.imagen ? row.imagen.toString('base64') : ''
+      imagen: urlImagen(row.imagen)
     }));
 
     return {

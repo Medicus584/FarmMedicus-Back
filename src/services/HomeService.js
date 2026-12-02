@@ -1,4 +1,7 @@
 const { query } = require("../../db");
+const { urlImagen } = require("../utils/r2");
+
+const conUrlImagen = (rows) => rows.map((row) => ({ ...row, imagen: urlImagen(row.imagen) }));
 
 class HomeService {
   async getProducts(filters = {}) {
@@ -49,7 +52,7 @@ class HomeService {
       `;
 
       const result = await query(sql, params);
-      return result.rows;
+      return conUrlImagen(result.rows);
     } catch (error) {
       console.error("Error in getProducts service:", error);
       throw error;
@@ -100,7 +103,7 @@ class HomeService {
       `;
 
       const result = await query(sql, [`%${searchQuery}%`]);
-      return result.rows;
+      return conUrlImagen(result.rows);
     } catch (error) {
       console.error("Error in searchProducts service:", error);
       throw error;
@@ -179,7 +182,7 @@ class HomeService {
           id: carrusel.idcarrusel,
           nombre: carrusel.nombre,
           estado: carrusel.estado,
-          productos: productosResult.rows
+          productos: conUrlImagen(productosResult.rows)
         });
       }
       
