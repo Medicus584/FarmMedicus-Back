@@ -84,7 +84,7 @@ class FormularioProductoService {
       await client.query('BEGIN');
 
       const productoExistente = await client.query(
-        'SELECT * FROM productos WHERE idproducto = $1 AND estado = 0',
+        'SELECT idproducto FROM productos WHERE idproducto = $1 AND estado = 0',
         [id]
       );
 
@@ -150,7 +150,8 @@ class FormularioProductoService {
     const client = await pool.connect();
     const result = await client.query(`
       SELECT 
-        p.*,
+        p.idproducto, p.nombre, p.descripcion, p.idubicacion, p.estado, p.imagen,
+        p.precio_venta, p.precio_compra, p.stock_minimo,
         u.nombre as ubicacion_nombre,
         u.idubicacion,
         ARRAY_AGG(DISTINCT c.nombre) FILTER (WHERE c.nombre IS NOT NULL) as categorias

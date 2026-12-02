@@ -117,6 +117,35 @@ const resolverCategorias = async (client, categorias) => {
   return ids;
 };
 
+
+// Columnas que usa el sistema. No usar p.*: arrastraría imagen_bytea_respaldo (todas las imágenes viejas).
+const COLUMNAS_PRODUCTO = "p.idproducto, p.codigop, p.nombre, p.descripcion, p.idubicacion, p.estado, p.imagen, p.precio_venta, p.precio_compra, p.stock_minimo, p.codigo_barras, p.idlaboratorio, p.idforma_farmaceutica";
+
+// Productos similares (todo el grupo, recorriendo relaciones) de varios productos en una sola consulta.
+// Devuelve Map idproducto -> [{ idproducto, nombre }] ordenado por nombre.
+const similaresDe = async (ids, db = { query }) => {
+  const mapa = new Map(ids.map((id) => [Number(id), []]));
+  if (mapa.size === 0) return mapa;
+  const { rows } = await db.query(
+    `WITH RECURSIVE grupo(raiz, id) AS (
+       SELECT r, r FROM unnest($1::int[]) AS r
+       UNION
+       SELECT g.raiz,
+              CASE WHEN ps.idproducto = g.id THEN ps.idproducto_similar ELSE ps.idproducto END
+       FROM grupo g
+       JOIN productos_similares ps ON ps.idproducto = g.id OR ps.idproducto_similar = g.id
+     )
+     SELECT g.raiz, p.idproducto, p.nombre
+     FROM grupo g
+     JOIN productos p ON p.idproducto = g.id
+     WHERE p.estado = 0 AND p.idproducto <> g.raiz
+     ORDER BY g.raiz, p.nombre`,
+    [[...mapa.keys()]],
+  );
+  for (const { raiz, idproducto, nombre } of rows) mapa.get(raiz).push({ idproducto, nombre });
+  return mapa;
+};
+
 const productsService = {
   // Obtener opciones de selección
   getUbicaciones: async () => {
@@ -176,7 +205,7 @@ const productsService = {
 
     const result = await query(
       `SELECT 
-        p.*,
+        ${COLUMNAS_PRODUCTO},
         u.nombre as ubicacion_nombre,
         l.nombre_laboratorio as laboratorio_nombre,
         ff.nombre_forma as forma_farmaceutica_nombre,
@@ -222,37 +251,9 @@ const productsService = {
 
     const imagenBase64 = urlImagen(producto.imagen);
 
-    const similaresResult = await query(
-      `
-      WITH RECURSIVE similar_products AS (
-        SELECT DISTINCT 
-          CASE 
-            WHEN idproducto = $1::integer THEN idproducto_similar
-            WHEN idproducto_similar = $1::integer THEN idproducto
-          END as idproducto_relacionado
-        FROM productos_similares
-        WHERE idproducto = $1::integer OR idproducto_similar = $1::integer
-        
-        UNION
-        
-        SELECT DISTINCT
-          CASE 
-            WHEN ps.idproducto = sp.idproducto_relacionado THEN ps.idproducto_similar
-            WHEN ps.idproducto_similar = sp.idproducto_relacionado THEN ps.idproducto
-          END
-        FROM productos_similares ps
-        INNER JOIN similar_products sp ON 
-          ps.idproducto = sp.idproducto_relacionado OR 
-          ps.idproducto_similar = sp.idproducto_relacionado
-      )
-      SELECT DISTINCT p.idproducto, p.nombre
-      FROM similar_products sp
-      JOIN productos p ON sp.idproducto_relacionado = p.idproducto
-      WHERE p.estado = 0 AND p.idproducto != $1::integer
-      ORDER BY p.nombre
-      `,
-      [producto.idproducto]
-    );
+    const similaresResult = {
+      rows: (await similaresDe([producto.idproducto])).get(producto.idproducto) || [],
+    };
 
     return {
       idproducto: producto.idproducto,
@@ -286,7 +287,7 @@ const productsService = {
   getTodosProductos: async (page, limit) => {
     const offset = (page - 1) * limit;
 
-    const countResult = await query(
+    const conteo = query(
       `
       SELECT COUNT(DISTINCT p.idproducto) as total
       FROM productos p
@@ -295,22 +296,10 @@ const productsService = {
       [],
     );
 
-    const total = parseInt(countResult.rows[0].total, 10);
-
-    if (total === 0) {
-      return {
-        productos: [],
-        total: 0,
-        page: parseInt(page),
-        limit: parseInt(limit),
-        totalPages: 0,
-      };
-    }
-
-    const result = await query(
+    const consulta = query(
       `
       SELECT 
-        p.*,
+        ${COLUMNAS_PRODUCTO},
         u.nombre as ubicacion_nombre,
         u.idubicacion,
         l.nombre_laboratorio as laboratorio_nombre,
@@ -354,41 +343,17 @@ const productsService = {
       [limit, offset],
     );
 
+    // El conteo y la página se piden a la vez
+    const [countResult, result] = await Promise.all([conteo, consulta]);
+    const total = parseInt(countResult.rows[0].total, 10);
+
+    const similares = await similaresDe(result.rows.map((r) => r.idproducto));
+
     const productos = await Promise.all(
       result.rows.map(async (producto) => {
         const imagenBase64 = urlImagen(producto.imagen);
 
-        const similaresResult = await query(
-          `
-          WITH RECURSIVE similar_products AS (
-            SELECT DISTINCT 
-              CASE 
-                WHEN idproducto = $1::integer THEN idproducto_similar
-                WHEN idproducto_similar = $1::integer THEN idproducto
-              END as idproducto_relacionado
-            FROM productos_similares
-            WHERE idproducto = $1::integer OR idproducto_similar = $1::integer
-            
-            UNION
-            
-            SELECT DISTINCT
-              CASE 
-                WHEN ps.idproducto = sp.idproducto_relacionado THEN ps.idproducto_similar
-                WHEN ps.idproducto_similar = sp.idproducto_relacionado THEN ps.idproducto
-              END
-            FROM productos_similares ps
-            INNER JOIN similar_products sp ON 
-              ps.idproducto = sp.idproducto_relacionado OR 
-              ps.idproducto_similar = sp.idproducto_relacionado
-          )
-          SELECT DISTINCT p.idproducto, p.nombre
-          FROM similar_products sp
-          JOIN productos p ON sp.idproducto_relacionado = p.idproducto
-          WHERE p.estado = 0 AND p.idproducto != $1::integer
-          ORDER BY p.nombre
-        `,
-          [producto.idproducto],
-        );
+        const similaresResult = { rows: similares.get(producto.idproducto) || [] };
 
         return {
           idproducto: producto.idproducto,
@@ -473,18 +438,7 @@ const productsService = {
       WHERE ${whereClause}
     `;
 
-    const countResult = await query(countQuery, params);
-    const total = parseInt(countResult.rows[0].total, 10);
-
-    if (total === 0) {
-      return {
-        productos: [],
-        total: 0,
-        page: parseInt(page),
-        limit: parseInt(limit),
-        totalPages: 0,
-      };
-    }
+    const conteo = query(countQuery, [...params]);
 
     params.push(parseInt(limit));
     params.push(parseInt(offset));
@@ -492,7 +446,7 @@ const productsService = {
 
     const querySQL = `
       SELECT 
-        p.*,
+        ${COLUMNAS_PRODUCTO},
         u.nombre as ubicacion_nombre,
         u.idubicacion,
         l.nombre_laboratorio as laboratorio_nombre,
@@ -531,43 +485,16 @@ const productsService = {
       LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
     `;
 
-    const result = await query(querySQL, params);
+    const [countResult, result] = await Promise.all([conteo, query(querySQL, params)]);
+    const total = parseInt(countResult.rows[0].total, 10);
+
+    const similares = await similaresDe(result.rows.map((r) => r.idproducto));
 
     const productos = await Promise.all(
       result.rows.map(async (producto) => {
         const imagenBase64 = urlImagen(producto.imagen);
 
-        const similaresResult = await query(
-          `
-          WITH RECURSIVE similar_products AS (
-            SELECT DISTINCT 
-              CASE 
-                WHEN idproducto = $1::integer THEN idproducto_similar
-                WHEN idproducto_similar = $1::integer THEN idproducto
-              END as idproducto_relacionado
-            FROM productos_similares
-            WHERE idproducto = $1::integer OR idproducto_similar = $1::integer
-            
-            UNION
-            
-            SELECT DISTINCT
-              CASE 
-                WHEN ps.idproducto = sp.idproducto_relacionado THEN ps.idproducto_similar
-                WHEN ps.idproducto_similar = sp.idproducto_relacionado THEN ps.idproducto
-              END
-            FROM productos_similares ps
-            INNER JOIN similar_products sp ON 
-              ps.idproducto = sp.idproducto_relacionado OR 
-              ps.idproducto_similar = sp.idproducto_relacionado
-          )
-          SELECT DISTINCT p.idproducto, p.nombre
-          FROM similar_products sp
-          JOIN productos p ON sp.idproducto_relacionado = p.idproducto
-          WHERE p.estado = 0 AND p.idproducto != $1::integer
-          ORDER BY p.nombre
-        `,
-          [producto.idproducto],
-        );
+        const similaresResult = { rows: similares.get(producto.idproducto) || [] };
 
         return {
           idproducto: producto.idproducto,
@@ -612,7 +539,7 @@ const productsService = {
     const result = await query(
       `
       SELECT 
-        p.*,
+        ${COLUMNAS_PRODUCTO},
         u.nombre as ubicacion_nombre,
         u.idubicacion,
         l.nombre_laboratorio as laboratorio_nombre,
@@ -662,37 +589,7 @@ const productsService = {
 
     const imagenBase64 = urlImagen(producto.imagen);
 
-    const similaresResult = await query(
-      `
-      WITH RECURSIVE similar_products AS (
-        SELECT DISTINCT 
-          CASE 
-            WHEN idproducto = $1::integer THEN idproducto_similar
-            WHEN idproducto_similar = $1::integer THEN idproducto
-          END as idproducto_relacionado
-        FROM productos_similares
-        WHERE idproducto = $1::integer OR idproducto_similar = $1::integer
-        
-        UNION
-        
-        SELECT DISTINCT
-          CASE 
-            WHEN ps.idproducto = sp.idproducto_relacionado THEN ps.idproducto_similar
-            WHEN ps.idproducto_similar = sp.idproducto_relacionado THEN ps.idproducto
-          END
-        FROM productos_similares ps
-        INNER JOIN similar_products sp ON 
-          ps.idproducto = sp.idproducto_relacionado OR 
-          ps.idproducto_similar = sp.idproducto_relacionado
-      )
-      SELECT DISTINCT p.idproducto, p.nombre
-      FROM similar_products sp
-      JOIN productos p ON sp.idproducto_relacionado = p.idproducto
-      WHERE p.estado = 0 AND p.idproducto != $1::integer
-      ORDER BY p.nombre
-    `,
-      [id],
-    );
+    const similaresResult = { rows: (await similaresDe([id])).get(Number(id)) || [] };
 
     const productoProcesado = {
       idproducto: producto.idproducto,
@@ -728,82 +625,35 @@ const productsService = {
     return productoProcesado;
   },
 
+  // Une todos los productos dados en un mismo grupo de similares (ambas direcciones), en una consulta.
   crearRelacionesTransitivas: async (client, productoIds) => {
     if (!productoIds || productoIds.length < 2) return;
-
-    const idsUnicos = [...new Set(productoIds.map((id) => parseInt(id)))];
-
-    for (let i = 0; i < idsUnicos.length; i++) {
-      for (let j = i + 1; j < idsUnicos.length; j++) {
-        const id1 = idsUnicos[i];
-        const id2 = idsUnicos[j];
-
-        if (id1 !== id2) {
-          const existe = await client.query(
-            "SELECT 1 FROM productos_similares WHERE (idproducto = $1 AND idproducto_similar = $2) OR (idproducto = $2 AND idproducto_similar = $1)",
-            [id1, id2],
-          );
-
-          if (existe.rows.length === 0) {
-            await client.query(
-              "INSERT INTO productos_similares (idproducto, idproducto_similar) VALUES ($1, $2), ($2, $1)",
-              [id1, id2],
-            );
-          }
-        }
-      }
-    }
+    const ids = [...new Set(productoIds.map((id) => parseInt(id, 10)))];
+    if (ids.length < 2) return;
+    await client.query(
+      `INSERT INTO productos_similares (idproducto, idproducto_similar)
+       SELECT a, b FROM unnest($1::int[]) AS a CROSS JOIN unnest($1::int[]) AS b
+       WHERE a <> b
+       ON CONFLICT (idproducto, idproducto_similar) DO NOTHING`,
+      [ids],
+    );
   },
 
+  // Todos los productos del grupo de similares de productoId (sin incluirlo), en una consulta.
   obtenerGrupoCompleto: async (client, productoId) => {
-    const id = parseInt(productoId);
-
-    const result = await client.query(
-      `
-      SELECT DISTINCT idproducto, idproducto_similar
-      FROM productos_similares
-      WHERE idproducto = $1 OR idproducto_similar = $1
-      `,
+    const id = parseInt(productoId, 10);
+    const { rows } = await client.query(
+      `WITH RECURSIVE grupo(id) AS (
+         SELECT $1::int
+         UNION
+         SELECT CASE WHEN ps.idproducto = g.id THEN ps.idproducto_similar ELSE ps.idproducto END
+         FROM grupo g
+         JOIN productos_similares ps ON ps.idproducto = g.id OR ps.idproducto_similar = g.id
+       )
+       SELECT id FROM grupo WHERE id <> $1`,
       [id],
     );
-
-    const idsRelacionados = new Set();
-    idsRelacionados.add(id);
-
-    for (const row of result.rows) {
-      idsRelacionados.add(row.idproducto);
-      idsRelacionados.add(row.idproducto_similar);
-    }
-
-    let hayCambios = true;
-    while (hayCambios) {
-      hayCambios = false;
-      const idsActuales = Array.from(idsRelacionados);
-
-      for (const idActual of idsActuales) {
-        const nuevasRelaciones = await client.query(
-          `
-          SELECT DISTINCT idproducto, idproducto_similar
-          FROM productos_similares
-          WHERE idproducto = $1 OR idproducto_similar = $1
-          `,
-          [idActual],
-        );
-
-        for (const row of nuevasRelaciones.rows) {
-          if (!idsRelacionados.has(row.idproducto)) {
-            idsRelacionados.add(row.idproducto);
-            hayCambios = true;
-          }
-          if (!idsRelacionados.has(row.idproducto_similar)) {
-            idsRelacionados.add(row.idproducto_similar);
-            hayCambios = true;
-          }
-        }
-      }
-    }
-
-    return Array.from(idsRelacionados).filter((idItem) => idItem !== id);
+    return rows.map((r) => r.id);
   },
 
   createProducto: async (productoData, imagenFile) => {
@@ -867,10 +717,10 @@ const productsService = {
         client,
         productoData.categorias,
       );
-      for (const idcategoria of categoriasCreate) {
+      if (categoriasCreate.length > 0) {
         await client.query(
-          "INSERT INTO producto_categorias (idproducto, idcategoria) VALUES ($1, $2)",
-          [producto.idproducto, idcategoria],
+          "INSERT INTO producto_categorias (idproducto, idcategoria) SELECT $1, unnest($2::int[])",
+          [producto.idproducto, categoriasCreate],
         );
       }
 
@@ -909,7 +759,7 @@ const productsService = {
       await insertarLotes(client, id, lotes.filter((l) => l.idlote == null));
 
       const productoExistente = await client.query(
-        "SELECT * FROM productos WHERE idproducto = $1 AND estado = 0",
+        "SELECT idproducto FROM productos WHERE idproducto = $1 AND estado = 0",
         [id],
       );
 
@@ -990,10 +840,10 @@ const productsService = {
         client,
         productoData.categorias,
       );
-      for (const idcategoria of categoriasUpdate) {
+      if (categoriasUpdate.length > 0) {
         await client.query(
-          "INSERT INTO producto_categorias (idproducto, idcategoria) VALUES ($1, $2)",
-          [id, idcategoria],
+          "INSERT INTO producto_categorias (idproducto, idcategoria) SELECT $1, unnest($2::int[])",
+          [id, categoriasUpdate],
         );
       }
 
@@ -1003,12 +853,10 @@ const productsService = {
       );
       const todosIdsActuales = [id, ...grupoActual];
 
-      for (const productoId of todosIdsActuales) {
-        await client.query(
-          "DELETE FROM productos_similares WHERE idproducto = $1 OR idproducto_similar = $1",
-          [productoId],
-        );
-      }
+      await client.query(
+        "DELETE FROM productos_similares WHERE idproducto = ANY($1::int[]) OR idproducto_similar = ANY($1::int[])",
+        [todosIdsActuales],
+      );
 
       if (
         productoData.productos_similares &&

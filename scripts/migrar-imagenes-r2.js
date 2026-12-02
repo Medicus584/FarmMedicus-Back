@@ -35,7 +35,21 @@ const tipoColumna = async (client, columna) => {
   return rows[0]?.data_type || null;
 };
 
+// Si el backend nuevo editó un producto antes de finalizar, escribió la key de R2
+// (texto) dentro de la columna bytea. Esa imagen ya está en R2: no hay que subir el texto.
+const keyEnBytea = (buffer) => {
+  if (!buffer || buffer.length > 200) return null;
+  const texto = buffer.toString("utf8");
+  return /^productos\/[\w-]+\.(jpg|png|gif|webp|bin)$/.test(texto) ? texto : null;
+};
+
 const subirUna = async (client, idproducto, buffer) => {
+  const yaSubida = keyEnBytea(buffer);
+  if (yaSubida) {
+    if (!(await existeObjeto(yaSubida))) throw new Error(`No existe en R2 el objeto ${yaSubida}`);
+    await client.query("UPDATE productos SET imagen_url = $1 WHERE idproducto = $2", [yaSubida, idproducto]);
+    return yaSubida;
+  }
   const key = keyPara(idproducto, buffer);
   if (!(await existeObjeto(key))) {
     await subirBuffer(buffer, key, detectarTipo(buffer).mime);
@@ -105,12 +119,15 @@ const finalizar = async () => {
 
     // Re-verifica cada imagen: si el bytea cambió después de subirla (o falta), se vuelve a subir.
     const { rows } = await client.query(
-      `SELECT idproducto, imagen_url, encode(sha256(imagen), 'hex') AS hash
+      `SELECT idproducto, imagen_url, encode(sha256(imagen), 'hex') AS hash,
+              CASE WHEN octet_length(imagen) <= 200 THEN imagen END AS corta
        FROM productos WHERE imagen IS NOT NULL`
     );
     let resubidas = 0;
     for (const fila of rows) {
-      if (fila.imagen_url && hashDeKey(fila.imagen_url) === fila.hash.slice(0, 16) && (await existeObjeto(fila.imagen_url)))
+      const yaSubida = keyEnBytea(fila.corta);
+      if (yaSubida && fila.imagen_url === yaSubida) continue;
+      if (!yaSubida && fila.imagen_url && hashDeKey(fila.imagen_url) === fila.hash.slice(0, 16) && (await existeObjeto(fila.imagen_url)))
         continue;
       const { rows: [{ imagen }] } = await client.query("SELECT imagen FROM productos WHERE idproducto = $1", [fila.idproducto]);
       await subirUna(client, fila.idproducto, imagen);
