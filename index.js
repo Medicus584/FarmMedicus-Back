@@ -72,7 +72,7 @@ app.use("/api", (req, res, next) =>
   req.path.startsWith("/home/") || esMonitoreo(req) ? next() : authenticate(req, res, next)
 );
 // Consultar lo puede hacer cualquier usuario; modificar productos y catálogos, solo Admin.
-app.use(["/api/productos", "/api/formulario-productos", "/api/management", "/api/ecommerce"], adminParaEscribir);
+app.use(["/api/productos", "/api/management", "/api/ecommerce"], adminParaEscribir);
 app.use("/api", ManagementSectionRoutes);
 app.use('/api', productsRoutes);
 app.use('/api/notes', notesRoutes);
