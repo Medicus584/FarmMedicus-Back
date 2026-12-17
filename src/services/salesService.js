@@ -1,5 +1,7 @@
 const { query, pool } = require("../../db");
 const { unaSolaVez, hoyBolivia, exigirEnteroPositivo, registrarEnCaja } = require("../utils/operaciones");
+const { calcularDescuentoPromocion, redondear } = require("../utils/promociones");
+const { VIGENTE } = require("./promocionesService");
 
 const getCurrentCashStatus = async () => {
   const sql = `
@@ -68,7 +70,81 @@ const validarVenta = (saleData) => {
       throw new Error("Cada producto de la venta debe tener un lote asignado");
     }
     item.lotes.forEach((lote) => exigirEnteroPositivo(lote.cantidad));
+    if (item.idpromocion !== undefined && item.idpromocion !== null) {
+      exigirEnteroPositivo(item.idpromocion, "La promoción");
+    }
+    const descuentoManual = Number(item.descuento_monto || 0);
+    if (!Number.isFinite(descuentoManual) || descuentoManual < 0) {
+      throw new Error("El descuento de un producto no es válido");
+    }
   }
+};
+
+const TOLERANCIA = 0.01;
+
+// Calcula en el servidor el descuento de cada promoción (no se confía en el navegador)
+// y comprueba que los totales enviados cuadren, porque el total es lo que entra a caja.
+const aplicarPromociones = async (client, saleData) => {
+  const ids = [...new Set(saleData.items.map((i) => i.idpromocion).filter(Boolean))];
+  const promos = new Map();
+  if (ids.length > 0) {
+    const r = await client.query(
+      `SELECT pr.* FROM promociones pr
+       INNER JOIN productos p ON p.idproducto = pr.idproducto
+       WHERE pr.idpromocion = ANY($1::int[]) AND ${VIGENTE}`,
+      [ids],
+    );
+    r.rows.forEach((promo) => promos.set(promo.idpromocion, promo));
+  }
+
+  let subTotal = 0;
+  let descuentos = 0;
+  let descuentoPromos = 0;
+  const nombresPromos = [];
+
+  for (const item of saleData.items) {
+    const precio = Number(item.precio_unitario);
+    if (!Number.isFinite(precio) || precio < 0) throw new Error("Precio de producto no válido");
+    const lineaBruta = precio * item.cantidad;
+    subTotal += lineaBruta;
+
+    let descuentoPromo = 0;
+    if (item.idpromocion) {
+      const promo = promos.get(item.idpromocion);
+      if (!promo || promo.idproducto !== item.idproducto) {
+        throw new Error("Una de las promociones ya no está vigente. Actualice la venta e intente de nuevo.");
+      }
+      descuentoPromo = calcularDescuentoPromocion(promo, precio, item.cantidad);
+      if (
+        item.descuento_promocion !== undefined &&
+        Math.abs(Number(item.descuento_promocion) - descuentoPromo) > TOLERANCIA
+      ) {
+        throw new Error(`La promoción "${promo.nombre}" cambió. Actualice la venta e intente de nuevo.`);
+      }
+      if (descuentoPromo > 0) nombresPromos.push(promo.nombre);
+    }
+
+    const manual = Math.min(Number(item.descuento_monto || 0), Math.max(0, lineaBruta - descuentoPromo));
+    item.descuento_promocion = descuentoPromo;
+    item.descuento_linea = redondear(descuentoPromo + manual);
+    if (descuentoPromo === 0) item.idpromocion = null; // no alcanzó la cantidad: no se registra
+    descuentos += item.descuento_linea;
+    descuentoPromos += descuentoPromo;
+  }
+
+  const subTotalEnviado = Number(saleData.sub_total);
+  const descuentoEnviado = Number(saleData.descuento || 0);
+  const totalEnviado = Number(saleData.total);
+  if (
+    Math.abs(subTotalEnviado - subTotal) > TOLERANCIA ||
+    Math.abs(subTotalEnviado - descuentoEnviado - totalEnviado) > TOLERANCIA ||
+    descuentoEnviado + TOLERANCIA < descuentoPromos ||
+    totalEnviado < 0
+  ) {
+    throw new Error("Los totales de la venta no cuadran. Actualice la venta e intente de nuevo.");
+  }
+
+  return { descuentos: redondear(descuentos), nombresPromos };
 };
 
 const registrarVenta = async (saleData, userId) => {
@@ -216,6 +292,12 @@ const registrarVenta = async (saleData, userId) => {
       }
     }
 
+    const { nombresPromos } = await aplicarPromociones(client, saleData);
+    const descripcionDescuento = [
+      nombresPromos.length > 0 ? `Promociones: ${nombresPromos.join(", ")}` : "",
+      (saleData.descripcion_descuento || "").trim(),
+    ].filter(Boolean).join(" | ");
+
     // Insertar venta
     const saleResult = await client.query(
       `INSERT INTO ventas (fecha_hora, idusuario, descripcion, sub_total, descuento, total, metodo_pago, descripcion_descuento) 
@@ -228,7 +310,7 @@ const registrarVenta = async (saleData, userId) => {
         saleData.descuento,
         saleData.total,
         saleData.metodo_pago,
-        saleData.descripcion_descuento || null,
+        descripcionDescuento || null,
       ]
     );
 
@@ -239,15 +321,8 @@ const registrarVenta = async (saleData, userId) => {
     // CADA LOTE = UN REGISTRO EN detalle_ventas
     // ============================================
     for (const item of saleData.items) {
-      // Calcular descuento total del producto
-      let descuentoMontoTotal = 0;
-      
-      if (item.descuento_producto && item.descuento_producto > 0) {
-        const subtotalLinea = item.precio_unitario * item.cantidad;
-        descuentoMontoTotal = (subtotalLinea * item.descuento_producto) / 100;
-      } else if (item.descuento_monto) {
-        descuentoMontoTotal = item.descuento_monto;
-      }
+      // Descuento total de la línea: promoción + descuento manual (calculado arriba)
+      const descuentoMontoTotal = item.descuento_linea;
 
       // Para CADA LOTE, insertar un registro en detalle_ventas
       for (const lote of item.lotes) {
@@ -266,9 +341,10 @@ const registrarVenta = async (saleData, userId) => {
             precio_unitario, 
             subtotal_linea, 
             descuento_monto, 
-            iddoctor
+            iddoctor,
+            idpromocion
           ) 
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
           [
             saleId,
             item.idproducto,
@@ -278,6 +354,7 @@ const registrarVenta = async (saleData, userId) => {
             subtotalLote,       // ✅ SUBTOTAL DE ESTE LOTE
             descuentoLote,      // ✅ DESCUENTO PROPORCIONAL
             saleData.doctorId || null,
+            item.idpromocion || null,
           ]
         );
 

@@ -22,6 +22,7 @@ const cajaRoutes = require('./src/routes/cajaRoutes');
 const cashRoutes = require("./src/routes/cashRoutes");
 const pagosRoutes = require('./src/routes/pagosRoutes');
 const ecommerceRoutes = require('./src/routes/ecommerceRoutes');
+const promocionesRoutes = require('./src/routes/promocionesRoutes');
 const { authenticate, adminParaEscribir } = require("./src/middleware/auth");
 
 // Lista de orígenes permitidos (comparación exacta; incluye vistas previas de Netlify)
@@ -72,7 +73,7 @@ app.use("/api", (req, res, next) =>
   req.path.startsWith("/home/") || esMonitoreo(req) ? next() : authenticate(req, res, next)
 );
 // Consultar lo puede hacer cualquier usuario; modificar productos y catálogos, solo Admin.
-app.use(["/api/productos", "/api/management", "/api/ecommerce"], adminParaEscribir);
+app.use(["/api/productos", "/api/management", "/api/ecommerce", "/api/promociones"], adminParaEscribir);
 app.use("/api", ManagementSectionRoutes);
 app.use('/api', productsRoutes);
 app.use('/api/notes', notesRoutes);
@@ -88,6 +89,7 @@ app.use("/api", cajaRoutes);
 app.use("/api", cashRoutes);
 app.use('/api', pagosRoutes);
 app.use('/api', ecommerceRoutes);
+app.use('/api', promocionesRoutes);
 
 // Manejador de errores global
 app.use((err, req, res, next) => {

@@ -142,11 +142,15 @@ const ventasService = {
             dv.cantidad,
             dv.precio_unitario,
             dv.subtotal_linea,
+            dv.descuento_monto,
+            dv.idpromocion,
+            pr.nombre as nombre_promocion,
             p.nombre as nombre_producto,
             l.fecha_vencimiento
           FROM detalle_ventas dv
           LEFT JOIN productos p ON dv.idproducto = p.idproducto
           LEFT JOIN lotes l ON dv.idlote = l.idlote
+          LEFT JOIN promociones pr ON dv.idpromocion = pr.idpromocion
           WHERE dv.idventa = $1
           ORDER BY dv.iddetalle_venta ASC
         `;

@@ -14,7 +14,7 @@ const { Client } = require("pg");
 console.log = () => {};
 console.error = () => {};
 
-let pool, products, sales, ventas, pagos, reportes, alerts, home, ecommerce, users, cash;
+let pool, products, sales, ventas, pagos, reportes, alerts, home, ecommerce, users, cash, promos;
 const q = async (sql, p) => (await pool.query(sql, p)).rows;
 
 before(async () => {
@@ -42,6 +42,7 @@ before(async () => {
   ecommerce = require("../src/services/ecommerceService");
   users = require("../src/services/usersService");
   cash = require("../src/services/cashService");
+  promos = require("../src/services/promocionesService");
 });
 after(() => pool.end());
 
@@ -290,4 +291,80 @@ test("API: exige sesión y rol, y usa el usuario de la sesión", async () => {
   } finally {
     srv.close();
   }
+});
+
+// ---------- Promociones ----------
+const ventaPromo = (cantidad, idpromocion, descuento, extra = {}) => ({
+  descripcion: "", sub_total: cantidad * 10, descuento, total: cantidad * 10 - descuento, metodo_pago: "Efectivo",
+  items: [{ idproducto: 1, cantidad, precio_unitario: 10, idpromocion, descuento_promocion: descuento,
+    lotes: [{ idlote: 1, cantidad }] }],
+  ...extra,
+});
+const crear2x1 = (extra = {}) =>
+  promos.createPromocion({ nombre: "2x1 Zeta", idproducto: 1, tipo: "NXM", lleva: 2, paga: 1, ...extra });
+
+test("promo 2x1 en efectivo: descuenta 2 unidades del lote y suma a caja solo lo cobrado", async () => {
+  const p = await crear2x1();
+  const { idventa } = await sales.processSale(ventaPromo(2, p.idpromocion, 10), 1);
+  assert.equal(await stock(1), 8);
+  assert.equal(await caja(), 110);
+  const v = (await q("SELECT total::float, descuento::float, descripcion_descuento FROM ventas WHERE idventa=$1", [idventa]))[0];
+  assert.equal(v.total, 10);
+  assert.equal(v.descuento, 10);
+  assert.match(v.descripcion_descuento, /2x1 Zeta/);
+  const d = (await q("SELECT idpromocion, descuento_monto::float FROM detalle_ventas WHERE idventa=$1", [idventa]))[0];
+  assert.equal(d.idpromocion, p.idpromocion);
+  assert.equal(d.descuento_monto, 10);
+  const tc = (await q("SELECT monto::float FROM transaccion_caja WHERE idventa=$1", [idventa]))[0];
+  assert.equal(tc.monto, 10);
+});
+test("promo 2x1 con 3 unidades regala 1; con QR no toca la caja", async () => {
+  const p = await crear2x1();
+  await sales.processSale(ventaPromo(3, p.idpromocion, 10, { metodo_pago: "QR" }), 1);
+  assert.equal(await stock(1), 7);
+  assert.equal(await caja(), 100);
+  assert.equal((await q("SELECT count(*)::int n FROM transaccion_caja"))[0].n, 0);
+});
+test("promo de porcentaje y de monto respetan la cantidad mínima", async () => {
+  const pct = await promos.createPromocion({ nombre: "20%", idproducto: 1, tipo: "PORCENTAJE", valor: 20, cantidad_minima: 2 });
+  await assert.rejects(sales.processSale(ventaPromo(1, pct.idpromocion, 2), 1), /cambió/);
+  await sales.processSale(ventaPromo(2, pct.idpromocion, 4), 1);
+  const bs = await promos.createPromocion({ nombre: "Bs 3", idproducto: 1, tipo: "MONTO", valor: 3 });
+  await sales.processSale(ventaPromo(3, bs.idpromocion, 9), 1);
+  assert.equal(await stock(1), 5);
+  assert.equal(await caja(), 100 + 16 + 21);
+});
+test("no se aceptan promos pausadas, vencidas, de otro producto ni descuentos inflados", async () => {
+  const p = await crear2x1();
+  await assert.rejects(sales.processSale(ventaPromo(2, p.idpromocion, 15), 1), /cambió/);
+  await assert.rejects(sales.processSale({ ...ventaPromo(2, p.idpromocion, 10), total: 5 }, 1), /cuadran/);
+  await promos.setEstadoPromocion(p.idpromocion, false);
+  await assert.rejects(sales.processSale(ventaPromo(2, p.idpromocion, 10), 1), /vigente/);
+  const vieja = await crear2x1({ fecha_inicio: "2020-01-01", fecha_fin: "2020-12-31" });
+  await assert.rejects(sales.processSale(ventaPromo(2, vieja.idpromocion, 10), 1), /vigente/);
+  const otra = await promos.createPromocion({ nombre: "x", idproducto: 2, tipo: "NXM", lleva: 2, paga: 1 });
+  await assert.rejects(sales.processSale(ventaPromo(2, otra.idpromocion, 10), 1), /vigente/);
+  assert.equal(await stock(1), 10);
+  assert.equal(await caja(), 100);
+  assert.deepEqual((await promos.getPromocionesVigentes()).map((x) => x.idpromocion), [otra.idpromocion]);
+});
+test("promo + descuento manual y anulación devuelven stock y caja", async () => {
+  const p = await crear2x1();
+  const v = ventaPromo(2, p.idpromocion, 12);
+  v.items[0].descuento_monto = 2;
+  v.items[0].descuento_promocion = 10;
+  const { idventa } = await sales.processSale(v, 1);
+  assert.equal(await caja(), 108);
+  await ventas.anularVenta(idventa, 1);
+  assert.equal(await stock(1), 10);
+  assert.equal(await caja(), 100);
+});
+test("validaciones al crear promociones", async () => {
+  await assert.rejects(crear2x1({ paga: 2 }), /menor/);
+  await assert.rejects(promos.createPromocion({ nombre: "x", idproducto: 1, tipo: "PORCENTAJE", valor: 100 }), /100/);
+  await assert.rejects(crear2x1({ fecha_inicio: "2026-02-01", fecha_fin: "2026-01-01" }), /anterior/);
+  await assert.rejects(crear2x1({ idproducto: 99 }), /producto/);
+  const p = await crear2x1();
+  await promos.deletePromocion(p.idpromocion);
+  assert.equal((await promos.getPromociones()).length, 0);
 });
