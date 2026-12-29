@@ -1,6 +1,10 @@
 const { query } = require("../../db");
 const { TIPOS } = require("../utils/promociones");
 const { exigirEnteroPositivo } = require("../utils/operaciones");
+const { urlImagen } = require("../utils/r2");
+
+// En la base solo está la key de la imagen; el frontend necesita la URL.
+const conImagen = (promo) => ({ ...promo, imagen: urlImagen(promo.imagen) });
 
 // estado: 0 activa, 1 pausada, 2 eliminada
 const SELECT_PROMO = `
@@ -66,18 +70,18 @@ const verificarProducto = async (idproducto) => {
 
 const getPromociones = async () => {
   const r = await query(`${SELECT_PROMO} WHERE pr.estado IN (0, 1) AND p.estado = 0 ORDER BY pr.idpromocion DESC`);
-  return r.rows;
+  return r.rows.map(conImagen);
 };
 
 const getPromocionesVigentes = async () => {
   const r = await query(`${SELECT_PROMO} WHERE ${VIGENTE} ORDER BY p.nombre, pr.idpromocion`);
-  return r.rows;
+  return r.rows.map(conImagen);
 };
 
 const getPromocion = async (id) => {
   const r = await query(`${SELECT_PROMO} WHERE pr.idpromocion = $1 AND pr.estado IN (0, 1)`, [id]);
   if (r.rowCount === 0) throw new Error("Promoción no encontrada");
-  return r.rows[0];
+  return conImagen(r.rows[0]);
 };
 
 const createPromocion = async (datos) => {
